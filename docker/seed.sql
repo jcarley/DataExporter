@@ -78,3 +78,6 @@ GO
 CREATE PROCEDURE dbo.GetCustomer @id int AS
   SELECT Id, dbo.Fullname(Id) AS Name FROM dbo.Customer WHERE Id = @id;
 GO
+CREATE PROCEDURE dbo.RemoteCustomerProc AS
+  SELECT Id, FirstName, LastName FROM REMOTE.SeedDb.dbo.Customer;
+GO

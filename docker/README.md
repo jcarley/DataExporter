@@ -7,7 +7,7 @@ Login `sa` / `DataExporter#2026`, trust the server certificate.
 One-time on the Mac: `dotnet tool install -g microsoft.sqlpackage`
 
 ```sh
-docker compose -f docker/compose.yml up -d        # start both; the seed service runs once the source is healthy
+docker compose -f docker/compose.yml up -d        # start both; the seed service re-runs on every `up`, resetting SeedDb
 docker compose -f docker/compose.yml run --rm seed # re-seed the source (idempotent)
 docker compose -f docker/compose.yml down         # stop (add -v to drop data)
 
@@ -16,8 +16,8 @@ cd src-tauri && cargo test -- --ignored
 ```
 
 First start pulls ~1.5 GB and takes a minute or two under emulation.
-`SeedDb` holds Customer (1,000 rows, ids from 1000 step 3), `[Order Lines]` (5,000),
+`SeedDb` holds Customer (1,000 rows, ids 1000..3997, step 3), `[Order Lines]` (5,000),
 AuditLog (2,000), Invoice (100; computed + rowversion), sequence `InvoiceNo`,
 trigger `trg_Customer_Audit`, linked server `REMOTE` (loopback to the source)
-with views `RemoteCustomers` / `RemoteCustomerCount`, proc `GetCustomer` and
+with views `RemoteCustomers` / `RemoteCustomerCount`, procs `GetCustomer` and `RemoteCustomerProc` (the latter references REMOTE) and
 function `Fullname`.
