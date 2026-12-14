@@ -195,26 +195,42 @@ async fn refresh_rejects_unsupported_table() {
     }
 }
 
+/// One line per row and column: the SHA-256 of the value's raw bytes, so any change to a value
+/// (rounding, re-encoding, truncation) shows, and NULL stays distinct from empty.
+async fn assert_every_column_exact(table: &str, columns: usize) {
+    let cols = strings(&source(), "SeedDb", &format!("SELECT name FROM sys.columns WHERE object_id = OBJECT_ID('{table}') AND name <> 'Id' ORDER BY column_id")).await;
+    assert_eq!(cols.len(), columns, "{cols:?}");
+    let q = cols
+        .iter()
+        .map(|c| {
+            let v = if c == "X" { "CAST(X AS nvarchar(max))".to_string() } else { format!("[{c}]") };
+            format!("SELECT CONCAT(Id, ' {c} ', ISNULL(CONVERT(varchar(70), HASHBYTES('SHA2_256', CONVERT(varbinary(max), {v})), 1), 'NULL')) FROM {table}")
+        })
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ")
+        + " ORDER BY 1";
+    let (src, dst) = (strings(&source(), "SeedDb", &q).await, strings(&dest(), "SeedLocal", &q).await);
+    assert_eq!(src.len(), 4 * columns);
+    let diff: Vec<_> = src.iter().zip(&dst).filter(|(a, b)| a != b).collect();
+    assert!(diff.is_empty() && src.len() == dst.len(), "changed values: {diff:#?}");
+}
+
 #[tokio::test]
 #[ignore]
 async fn refresh_copies_every_column_type_exactly() {
     let s = refresh_with(&dest(), &["dbo.AllTypes"]).await.unwrap();
     assert_eq!((s.tables_copied, s.rows_copied), (1, 4), "{s:?}");
-    // One line per row and column: the SHA-256 of the value's raw bytes, so any change to a value
-    // (rounding, re-encoding, truncation) shows, and NULL stays distinct from empty.
-    let cols = strings(&source(), "SeedDb", "SELECT name FROM sys.columns WHERE object_id = OBJECT_ID('dbo.AllTypes') AND name <> 'Id' ORDER BY column_id").await;
-    assert_eq!(cols.len(), 26, "{cols:?}");
-    let q = cols
-        .iter()
-        .map(|c| format!("SELECT CONCAT(Id, ' {c} ', ISNULL(CONVERT(varchar(70), HASHBYTES('SHA2_256', CONVERT(varbinary(max), [{c}])), 1), 'NULL')) FROM dbo.AllTypes"))
-        .collect::<Vec<_>>()
-        .join(" UNION ALL ")
-        + " ORDER BY 1";
-    let (src, dst) = (strings(&source(), "SeedDb", &q).await, strings(&dest(), "SeedLocal", &q).await);
-    assert_eq!(src.len(), 104);
-    let diff: Vec<_> = src.iter().zip(&dst).filter(|(a, b)| a != b).collect();
-    assert!(diff.is_empty() && src.len() == dst.len(), "changed values: {diff:#?}");
     assert!(s.tables_row_by_row.is_empty(), "{s:?}");
+    assert_every_column_exact("dbo.AllTypes", 26).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn refresh_copies_every_column_type_exactly_row_by_row() {
+    let s = refresh_with(&dest(), &["dbo.AllTypesXml"]).await.unwrap();
+    assert_eq!((s.tables_copied, s.rows_copied), (1, 4), "{s:?}");
+    assert_eq!(s.tables_row_by_row, ["dbo.AllTypesXml"], "{s:?}");
+    assert_every_column_exact("dbo.AllTypesXml", 27).await;
 }
 
 /// One "Id hash" line per row: the SHA-256 of `expr`'s bytes, with NULL kept distinct.

@@ -151,7 +151,7 @@ async fn resolve_tables(src: &mut Client, keys: &[String]) -> Result<Vec<Table>,
                ELSE (SELECT TOP 1 N'column ' + QUOTENAME(c.name) + N' of type ' + TYPE_NAME(c.user_type_id) FROM sys.columns c \
                      WHERE c.object_id = t.object_id AND (TYPE_NAME(c.user_type_id) IN ('hierarchyid', 'geometry', 'geography') \
                        OR TYPE_NAME(c.system_type_id) = 'sql_variant') ORDER BY c.column_id) END, \
-          CASE WHEN EXISTS (SELECT 1 FROM sys.columns c WHERE c.object_id = t.object_id AND TYPE_NAME(c.system_type_id) = 'xml') THEN 1 ELSE 0 END \
+          CASE WHEN EXISTS (SELECT 1 FROM sys.columns c WHERE c.object_id = t.object_id AND c.is_computed = 0 AND TYPE_NAME(c.system_type_id) = 'xml') THEN 1 ELSE 0 END \
         FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id WHERE t.is_ms_shipped = 0";
     let rows = src.simple_query(sql).await.map_err(|e| fail("extract", None, e))?.into_first_result().await.map_err(|e| fail("extract", None, e))?;
     keys.iter()

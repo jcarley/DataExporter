@@ -122,6 +122,10 @@ INSERT dbo.AllTypes VALUES (4,
   CAST(N'caf' + NCHAR(233) + N' ' + NCHAR(8364) AS varchar(max)), N'' + NCHAR(937) + N' ' + NCHAR(0xD83D) + NCHAR(0xDE00),
   0x01, 0x0102, 0x00FF);
 GO
+-- The same values plus an xml column, so they go through the insert path's parameter encoder too.
+SELECT *, CAST(N'<a/>' AS xml) AS X INTO dbo.AllTypesXml FROM dbo.AllTypes;
+ALTER TABLE dbo.AllTypesXml ADD PRIMARY KEY (Id);
+GO
 -- xml can't go through the bulk copy, so this table takes the insert path: a declaration,
 -- non-ASCII text, a NULL and a 300 KB document.
 CREATE TABLE dbo.Documents (Id int IDENTITY(1,1) PRIMARY KEY, Title nvarchar(100) NOT NULL, Body xml NULL);
