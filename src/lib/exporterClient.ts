@@ -73,3 +73,16 @@ export const openSqlpackageDownload = () =>
   openUrl("https://learn.microsoft.com/sql/tools/sqlpackage/sqlpackage-download");
 
 export const revealLog = (path: string) => revealItemInDir(path);
+
+export type LogOutcome = "succeeded" | "failed" | "unfinished";
+
+export interface LogEntry {
+  name: string;
+  outcome: LogOutcome;
+  size: number;
+}
+
+export const listLogs = () => call<LogEntry[]>("list_logs");
+export const readLog = (name: string) => call<string>("read_log", { name });
+export const openLogsFolder = () => call<void>("open_logs_folder");
+export const copyText = (text: string) => navigator.clipboard.writeText(text);

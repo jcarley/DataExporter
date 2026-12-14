@@ -18,7 +18,8 @@ describe("AppLayout", () => {
     const [banner, nav, main] = [screen.getByRole("banner"), screen.getByRole("navigation"), screen.getByRole("main")];
     expect(banner.compareDocumentPosition(nav) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(nav.compareDocumentPosition(main) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(navItems).toHaveLength(1);
+    expect(navItems.map((i) => i.label)).toEqual(["Refresh", "Logs"]);
     expect(screen.getByRole("link", { name: "Refresh" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Logs" })).toHaveAttribute("href", "/logs");
   });
 });
