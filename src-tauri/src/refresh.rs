@@ -1,0 +1,244 @@
+//! The refresh run: extract schema, rebuild the local database batch by batch, bulk-copy data.
+
+use crate::db::{self, Client};
+use crate::error::AppError;
+use crate::guard::check_destination;
+use crate::model::{Connection, quote_ident};
+use crate::script::{self, Batch};
+use crate::sqlpackage;
+use futures_util::TryStreamExt;
+use serde::Serialize;
+use std::path::Path;
+use tiberius::{SqlBulkCopyOption, TokenRow};
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Step {
+    Extract,
+    Drop,
+    Schema,
+    Data,
+    Sequences,
+    Cleanup,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum RefreshEvent {
+    Step { step: Step },
+    SchemaProgress { done: usize, total: usize },
+    /// `index` is 1-based.
+    TableStarted { table: String, index: usize, total: usize, row_count: i64 },
+    /// Emitted at most every 10,000 rows and at table end.
+    TableRows { table: String, rows: u64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkippedObject {
+    pub object: String,
+    pub error: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunSummary {
+    pub skipped: Vec<SkippedObject>,
+    pub tables_copied: usize,
+    pub rows_copied: u64,
+    pub tables_skipped: Vec<String>,
+}
+
+pub async fn run(
+    exe: &Path,
+    source: &Connection,
+    dest: &Connection,
+    tables: &[String],
+    machine_name: &str,
+    emit: impl Fn(RefreshEvent) + Send + Sync,
+) -> Result<RunSummary, AppError> {
+    check_destination(source, dest, machine_name)?;
+    // Removed on drop, so every early return below cleans up too.
+    let tmp = tempfile::tempdir().map_err(|e| fail("extract", None, e))?;
+    let dacpac = tmp.path().join("schema.dacpac");
+    let deploy = tmp.path().join("deploy.sql");
+
+    // Checked before anything is dropped, so an unsupported or unknown selection leaves the destination untouched.
+    let mut src = db::connect(source, &source.database).await.map_err(|e| fail("data", None, e))?;
+    let selected = resolve_tables(&mut src, tables).await?;
+
+    emit(RefreshEvent::Step { step: Step::Extract });
+    sqlpackage::extract(exe, source, &dacpac).await?;
+
+    emit(RefreshEvent::Step { step: Step::Drop });
+    recreate_database(dest).await?;
+
+    emit(RefreshEvent::Step { step: Step::Schema });
+    sqlpackage::script(exe, &dacpac, dest, &deploy).await?;
+    let text = tokio::fs::read_to_string(&deploy).await.map_err(|e| fail("schema", None, e))?;
+    let mut dst = db::connect(dest, &dest.database).await.map_err(|e| fail("schema", None, e))?;
+    let mut summary = RunSummary { skipped: run_script(&mut dst, &script::split(&text), &emit).await, ..Default::default() };
+
+    emit(RefreshEvent::Step { step: Step::Data });
+    let total = selected.len();
+    for (i, t) in selected.iter().enumerate() {
+        if !exists(&mut dst, &t.quoted, "U").await.map_err(|e| fail("data", Some(&t.key), e))? {
+            summary.tables_skipped.push(t.key.clone());
+            continue;
+        }
+        emit(RefreshEvent::TableStarted { table: t.key.clone(), index: i + 1, total, row_count: t.row_count });
+        let rows = copy_table(&mut src, &mut dst, t, &emit).await.map_err(|e| fail("data", Some(&t.key), e))?;
+        summary.tables_copied += 1;
+        summary.rows_copied += rows;
+    }
+
+    emit(RefreshEvent::Step { step: Step::Sequences });
+    restart_sequences(&mut src, &mut dst).await.map_err(|e| fail("sequences", None, e))?;
+
+    emit(RefreshEvent::Step { step: Step::Cleanup });
+    tmp.close().map_err(|e| fail("cleanup", None, e))?;
+    Ok(summary)
+}
+
+fn fail(step: &str, table: Option<&str>, e: impl std::fmt::Display) -> AppError {
+    AppError::RefreshFailed { step: step.into(), table: table.map(Into::into), message: e.to_string(), output: None }
+}
+
+struct Table {
+    key: String,
+    quoted: String,
+    row_count: i64,
+}
+
+/// Matches `schema.name` keys to source tables and rejects kinds the bulk copy can't handle.
+async fn resolve_tables(src: &mut Client, keys: &[String]) -> Result<Vec<Table>, AppError> {
+    let sql = "SELECT s.name, t.name, CAST(COALESCE((SELECT SUM(p.rows) FROM sys.partitions p \
+            WHERE p.object_id = t.object_id AND p.index_id IN (0, 1)), 0) AS bigint), \
+          CASE WHEN t.temporal_type = 2 THEN N'system-versioned temporal table' \
+               WHEN t.is_memory_optimized = 1 THEN N'memory-optimized table' \
+               ELSE (SELECT TOP 1 N'column ' + QUOTENAME(c.name) + N' of type ' + TYPE_NAME(c.user_type_id) FROM sys.columns c \
+                     WHERE c.object_id = t.object_id AND (TYPE_NAME(c.user_type_id) IN ('hierarchyid', 'geometry', 'geography') \
+                       OR TYPE_NAME(c.system_type_id) = 'sql_variant') ORDER BY c.column_id) END \
+        FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id WHERE t.is_ms_shipped = 0";
+    let rows = src.simple_query(sql).await.map_err(|e| fail("data", None, e))?.into_first_result().await.map_err(|e| fail("data", None, e))?;
+    keys.iter()
+        .map(|key| {
+            let r = rows
+                .iter()
+                .find(|r| format!("{}.{}", r.get::<&str, _>(0).unwrap_or_default(), r.get::<&str, _>(1).unwrap_or_default()).eq_ignore_ascii_case(key))
+                .ok_or_else(|| fail("data", Some(key), "This table was not found on the source."))?;
+            if let Some(reason) = r.get::<&str, _>(3) {
+                return Err(fail("data", Some(key), format!("This kind of table isn't supported yet: {reason}.")));
+            }
+            let (schema, name) = (r.get::<&str, _>(0).unwrap_or_default(), r.get::<&str, _>(1).unwrap_or_default());
+            Ok(Table { key: key.clone(), quoted: format!("{}.{}", quote_ident(schema), quote_ident(name)), row_count: r.get(2).unwrap_or(0) })
+        })
+        .collect()
+}
+
+async fn recreate_database(dest: &Connection) -> Result<(), AppError> {
+    let f = |e: &dyn std::fmt::Display| fail("drop", None, e);
+    let mut master = db::connect(dest, "master").await.map_err(|e| f(&e))?;
+    let q = quote_ident(&dest.database);
+    let row = master.query("SELECT CAST(CASE WHEN DB_ID(@P1) IS NULL THEN 0 ELSE 1 END AS int)", &[&dest.database]).await.map_err(|e| f(&e))?.into_row().await.map_err(|e| f(&e))?;
+    let sql = if row.and_then(|r| r.get::<i32, _>(0)) == Some(1) {
+        format!("ALTER DATABASE {q} SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE {q}; CREATE DATABASE {q};")
+    } else {
+        format!("CREATE DATABASE {q};")
+    };
+    master.simple_query(sql).await.map_err(|e| f(&e))?.into_results().await.map_err(|e| f(&e))?;
+    Ok(())
+}
+
+/// Runs each batch, recording failures instead of stopping: linked-server objects can't be created locally.
+async fn run_script(dst: &mut Client, batches: &[Batch], emit: &impl Fn(RefreshEvent)) -> Vec<SkippedObject> {
+    let mut skipped = Vec::new();
+    let total = batches.len();
+    for (i, b) in batches.iter().enumerate() {
+        // We are already connected to the new database; NOEXEC only guards against non-SQLCMD hosts.
+        let switch_only = b.sql.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("USE "))
+            || b.sql.to_ascii_uppercase().contains("NOEXEC");
+        if !switch_only {
+            let res = match dst.simple_query(b.sql.as_str()).await {
+                Ok(stream) => stream.into_results().await.map(drop),
+                Err(e) => Err(e),
+            };
+            if let Err(e) = res {
+                let object = b.object.clone().unwrap_or_else(|| b.sql.chars().take(80).collect());
+                skipped.push(SkippedObject { object, error: e.to_string() });
+            }
+        }
+        emit(RefreshEvent::SchemaProgress { done: i + 1, total });
+    }
+    skipped
+}
+
+async fn exists(c: &mut Client, quoted: &str, kind: &str) -> tiberius::Result<bool> {
+    let row = c.query("SELECT CAST(CASE WHEN OBJECT_ID(@P1, @P2) IS NULL THEN 0 ELSE 1 END AS int)", &[&quoted, &kind]).await?.into_row().await?;
+    Ok(row.and_then(|r| r.get::<i32, _>(0)) == Some(1))
+}
+
+const PROGRESS_EVERY: u64 = 10_000;
+
+async fn copy_table(src: &mut Client, dst: &mut Client, t: &Table, emit: &impl Fn(RefreshEvent)) -> tiberius::Result<u64> {
+    // Computed and rowversion columns can't be inserted; the destination computes and generates them.
+    let cols: Vec<String> = src
+        .query(
+            "SELECT QUOTENAME(c.name) FROM sys.columns c WHERE c.object_id = OBJECT_ID(@P1) \
+             AND c.is_computed = 0 AND TYPE_NAME(c.system_type_id) <> 'timestamp' ORDER BY c.column_id",
+            &[&t.quoted],
+        )
+        .await?
+        .into_first_result()
+        .await?
+        .iter()
+        .map(|r| r.get::<&str, _>(0).unwrap_or_default().to_string())
+        .collect();
+    let col_refs: Vec<&str> = cols.iter().map(String::as_str).collect();
+    let q = &t.quoted;
+    dst.simple_query(format!("ALTER TABLE {q} NOCHECK CONSTRAINT ALL; DISABLE TRIGGER ALL ON {q};")).await?.into_results().await?;
+
+    let mut rows = src.simple_query(format!("SELECT {} FROM {q}", cols.join(", "))).await?.into_row_stream();
+    let opts = SqlBulkCopyOption::KeepIdentity | SqlBulkCopyOption::KeepNulls | SqlBulkCopyOption::TableLock;
+    let mut bulk = dst.bulk_insert_with_options(q, &col_refs, opts, &[]).await?;
+    let mut n = 0u64;
+    while let Some(row) = rows.try_next().await? {
+        let mut out = TokenRow::new();
+        row.into_iter().for_each(|v| out.push(v));
+        bulk.send(out).await?;
+        n += 1;
+        if n.is_multiple_of(PROGRESS_EVERY) {
+            emit(RefreshEvent::TableRows { table: t.key.clone(), rows: n });
+        }
+    }
+    drop(rows);
+    bulk.finalize().await?;
+    emit(RefreshEvent::TableRows { table: t.key.clone(), rows: n });
+
+    // Re-enabled without WITH CHECK: an unselected parent table may be empty, so existing rows aren't validated.
+    dst.simple_query(format!("ALTER TABLE {q} CHECK CONSTRAINT ALL; ENABLE TRIGGER ALL ON {q};")).await?.into_results().await?;
+    Ok(n)
+}
+
+/// Sets each destination sequence so its next value follows the source's last used one.
+async fn restart_sequences(src: &mut Client, dst: &mut Client) -> tiberius::Result<()> {
+    // shortcut: a sequence whose next value would pass its maximum fails this step; handle CYCLE/exhausted sequences if that shows up.
+    let sql = "SELECT QUOTENAME(SCHEMA_NAME(schema_id)) + '.' + QUOTENAME(name), \
+          CONVERT(nvarchar(40), CASE WHEN last_used_value IS NULL THEN CAST(start_value AS decimal(38, 0)) \
+               ELSE CAST(current_value AS decimal(38, 0)) + CAST(increment AS decimal(38, 0)) END) \
+        FROM sys.sequences";
+    let seqs: Vec<(String, String)> = src
+        .simple_query(sql)
+        .await?
+        .into_first_result()
+        .await?
+        .iter()
+        .map(|r| (r.get::<&str, _>(0).unwrap_or_default().to_string(), r.get::<&str, _>(1).unwrap_or_default().to_string()))
+        .collect();
+    for (name, next) in seqs {
+        if exists(dst, &name, "SO").await? {
+            dst.simple_query(format!("ALTER SEQUENCE {name} RESTART WITH {next}")).await?.into_results().await?;
+        }
+    }
+    Ok(())
+}

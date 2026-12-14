@@ -61,12 +61,11 @@ fn flush(buf: &mut Vec<String>, pending: &mut Option<String>, out: &mut Vec<Batc
     }
     // shortcut: a PRINT batch is a single line; multi-statement PRINT batches are kept.
     if strip_ci(&sql, "PRINT").is_some() && !sql.contains('\n') {
-        if let Some(obj) = creating_object(&sql) {
-            *pending = Some(obj);
-        }
+        *pending = creating_object(&sql);
         return;
     }
-    out.push(Batch { sql, object: pending.take() });
+    // The name covers every batch up to the next PRINT: sqlpackage puts SET batches between the PRINT and the CREATE.
+    out.push(Batch { sql, object: pending.clone() });
 }
 
 /// `PRINT N'Creating <Type> <name>...';` -> `<Type> <name>`
@@ -104,6 +103,14 @@ mod tests {
         assert_eq!(v.object.as_deref(), Some("View [dbo].[RemoteCustomers]"));
         assert!(b.iter().all(|b| !b.sql.starts_with("PRINT N'Creating")));
         assert!(b.iter().all(|b| !b.sql.contains("Update complete")));
+    }
+
+    #[test]
+    fn split_names_create_after_set_batches() {
+        let b = split("PRINT N'Creating View [dbo].[V]...';\nGO\nSET ANSI_NULLS ON;\nGO\nCREATE VIEW dbo.V AS SELECT 1 x;\nGO\nPRINT N'Update complete.';\nGO\nSELECT 2;\n");
+        let v = b.iter().find(|b| b.sql.starts_with("CREATE VIEW")).unwrap();
+        assert_eq!(v.object.as_deref(), Some("View [dbo].[V]"));
+        assert_eq!(b.last().unwrap().object, None);
     }
 
     #[test]

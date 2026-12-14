@@ -2,6 +2,7 @@ pub mod db;
 pub mod error;
 pub mod guard;
 pub mod model;
+pub mod refresh;
 pub mod settings;
 pub mod script;
 pub mod sqlpackage;

@@ -89,7 +89,6 @@ pub async fn script(exe: &Path, dacpac: &Path, dest: &Connection, out_sql: &Path
         "/p:CreateNewDatabase=false".into(),
         "/p:DropObjectsNotInSource=false".into(),
         "/p:IgnorePermissions=true".into(),
-        "/p:IgnoreUserLoginMappings=true".into(),
         "/p:IgnoreRoleMembership=true".into(),
         "/p:ExcludeObjectTypes=Users;Logins;RoleMembership;Permissions;DatabaseRoles;ApplicationRoles;Credentials;DatabaseScopedCredentials".into(),
     ];

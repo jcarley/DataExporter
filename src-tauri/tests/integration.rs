@@ -1,5 +1,6 @@
 //! Needs the Docker servers in docker/README.md: `cargo test --test integration -- --ignored`.
-use dataexporter_lib::db;
+use dataexporter_lib::refresh::{self, RunSummary};
+use dataexporter_lib::{db, sqlpackage};
 use dataexporter_lib::error::AppError;
 use dataexporter_lib::model::{Auth, Connection};
 
@@ -22,7 +23,6 @@ pub fn source() -> Connection {
     conn("DX_SOURCE", "SeedDb")
 }
 
-#[allow(dead_code)]
 pub fn dest() -> Connection {
     conn("DX_DEST", "SeedLocal")
 }
@@ -69,4 +69,141 @@ async fn windows_auth_is_rejected_off_windows() {
         Err(AppError::Connection { message }) => assert_eq!(message, "Windows authentication is only available on Windows."),
         other => panic!("{other:?}"),
     }
+}
+
+// ---- refresh pipeline (share SeedLocal: run with --test-threads=1) ----
+
+const SELECTED: [&str; 3] = ["dbo.Customer", "dbo.Order Lines", "dbo.Invoice"];
+
+async fn refresh_with(dest: &Connection, tables: &[&str]) -> Result<RunSummary, AppError> {
+    let exe = sqlpackage::locate().expect("sqlpackage not found on PATH; see the sqlpackage note in docker/README.md");
+    let tables: Vec<String> = tables.iter().map(|t| t.to_string()).collect();
+    refresh::run(&exe, &source(), dest, &tables, "", |_| {}).await
+}
+
+async fn refresh_seed() -> RunSummary {
+    refresh_with(&dest(), &SELECTED).await.unwrap()
+}
+
+async fn exec(c: &Connection, db: &str, sql: &str) {
+    let mut cl = db::connect(c, db).await.unwrap();
+    cl.simple_query(sql).await.unwrap().into_results().await.unwrap();
+}
+
+/// First column of the first row, which the SQL must CAST to bigint.
+async fn scalar(c: &Connection, db: &str, sql: &str) -> i64 {
+    let mut cl = db::connect(c, db).await.unwrap();
+    let row = cl.simple_query(sql).await.unwrap().into_row().await.unwrap().expect(sql);
+    row.get::<i64, _>(0).expect(sql)
+}
+
+async fn strings(c: &Connection, db: &str, sql: &str) -> Vec<String> {
+    let mut cl = db::connect(c, db).await.unwrap();
+    let rows = cl.simple_query(sql).await.unwrap().into_first_result().await.unwrap();
+    rows.iter().map(|r| r.get::<&str, _>(0).unwrap().to_string()).collect()
+}
+
+async fn local(sql: &str) -> i64 {
+    scalar(&dest(), "SeedLocal", sql).await
+}
+
+#[tokio::test]
+#[ignore]
+async fn refresh_into_missing_database() {
+    exec(&dest(), "master", "IF DB_ID('SeedLocal') IS NOT NULL BEGIN ALTER DATABASE SeedLocal SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE SeedLocal; END").await;
+    refresh_seed().await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn refresh_copies_data_and_identity() {
+    let s = refresh_seed().await;
+    assert_eq!((s.tables_copied, s.rows_copied), (3, 1000 + 5000 + 100), "{s:?}");
+    assert_eq!(local("SELECT CAST(COUNT(*) AS bigint) FROM dbo.Customer").await, 1000);
+    for agg in ["MIN", "MAX"] {
+        let q = format!("SELECT CAST({agg}(Id) AS bigint) FROM dbo.Customer");
+        assert_eq!(local(&q).await, scalar(&source(), "SeedDb", &q).await, "{agg}(Id)");
+    }
+    assert_eq!(local("SELECT CAST(COUNT(*) AS bigint) FROM dbo.[Order Lines]").await, 5000);
+    assert_eq!(local("SELECT CAST(COUNT(*) AS bigint) FROM dbo.AuditLog").await, 0);
+    assert_eq!(local("SELECT CAST(COUNT(*) AS bigint) FROM dbo.Invoice").await, 100);
+    assert_eq!(local("SELECT CAST(COUNT(*) AS bigint) FROM dbo.Invoice WHERE Gross IS NULL OR Gross <> Net + Vat OR RowVer IS NULL").await, 0);
+}
+
+#[tokio::test]
+#[ignore]
+async fn refresh_skips_and_lists_linked_server_objects() {
+    let s = refresh_seed().await;
+    println!("skipped: {:#?}", s.skipped);
+    let names: Vec<&str> = s.skipped.iter().map(|o| o.object.as_str()).collect();
+    assert!(names.contains(&"View [dbo].[RemoteCustomers]"), "{names:?}");
+    assert!(names.contains(&"View [dbo].[RemoteCustomerCount]"), "{names:?}");
+    assert_eq!(local("SELECT CAST(COUNT(*) AS bigint) FROM sys.objects WHERE object_id IN (OBJECT_ID('dbo.GetCustomer'), OBJECT_ID('dbo.Fullname'))").await, 2);
+    // Every source view, procedure and function is on dest or listed as skipped; never silently missing.
+    let q = "SELECT QUOTENAME(SCHEMA_NAME(schema_id)) + '.' + QUOTENAME(name) FROM sys.objects WHERE type IN ('V','P','FN','IF','TF') AND is_ms_shipped = 0";
+    let on_dest = strings(&dest(), "SeedLocal", q).await;
+    let src = strings(&source(), "SeedDb", q).await;
+    assert!(src.contains(&"[dbo].[RemoteCustomerProc]".to_string()), "{src:?}");
+    for o in src {
+        let listed = s.skipped.iter().any(|k| k.object.ends_with(&format!(" {o}")));
+        assert!(on_dest.contains(&o) || listed, "{o} is neither on dest nor in skipped: {:?}", s.skipped);
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn refresh_leaves_constraints_enabled_untrusted() {
+    refresh_seed().await;
+    assert_eq!(local("SELECT CAST(COUNT(*) AS bigint) FROM sys.foreign_keys WHERE is_disabled = 1").await, 0);
+    assert_eq!(local("SELECT CAST(COUNT(*) AS bigint) FROM sys.foreign_keys WHERE parent_object_id = OBJECT_ID('dbo.[Order Lines]') AND is_not_trusted = 1").await, 1);
+    assert_eq!(local("SELECT CAST(COUNT(*) AS bigint) FROM sys.triggers WHERE name = 'trg_Customer_Audit' AND is_disabled = 0").await, 1);
+    assert_eq!(local("SELECT CAST(COUNT(*) AS bigint) FROM sys.triggers WHERE is_disabled = 1").await, 0);
+}
+
+#[tokio::test]
+#[ignore]
+async fn refresh_restarts_sequence() {
+    refresh_seed().await;
+    assert!(local("SELECT CAST(NEXT VALUE FOR dbo.InvoiceNo AS bigint)").await > 500);
+}
+
+#[tokio::test]
+#[ignore]
+async fn refresh_twice_replaces_database() {
+    refresh_seed().await;
+    let s = refresh_seed().await;
+    assert_eq!(s.rows_copied, 6100);
+    assert_eq!(local("SELECT CAST(COUNT(*) AS bigint) FROM dbo.Customer").await, 1000);
+    assert_eq!(local("SELECT CAST(COUNT(*) AS bigint) FROM dbo.[Order Lines]").await, 5000);
+}
+
+#[tokio::test]
+#[ignore]
+async fn refresh_rejects_unsupported_table() {
+    exec(&source(), "SeedDb", "IF OBJECT_ID('dbo.Geo') IS NULL CREATE TABLE dbo.Geo (Id int, Shape geography)").await;
+    let r = refresh_with(&dest(), &["dbo.Customer", "dbo.Geo"]).await;
+    exec(&source(), "SeedDb", "DROP TABLE dbo.Geo").await;
+    match r {
+        Err(AppError::RefreshFailed { step, table, message, .. }) => {
+            assert_eq!((step.as_str(), table.as_deref()), ("data", Some("dbo.Geo")));
+            assert!(message.starts_with("This kind of table isn't supported yet: "), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn refresh_rejects_unknown_table() {
+    match refresh_with(&dest(), &["dbo.NoSuchTable"]).await {
+        Err(AppError::RefreshFailed { step, table, .. }) => assert_eq!((step.as_str(), table.as_deref()), ("data", Some("dbo.NoSuchTable"))),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn refresh_refuses_source_as_dest() {
+    assert_eq!(refresh_with(&source(), &SELECTED).await, Err(AppError::DestinationIsSource));
+    assert_eq!(scalar(&source(), "master", "SELECT CAST(COUNT(*) AS bigint) FROM sys.databases WHERE name = 'SeedDb'").await, 1);
 }
