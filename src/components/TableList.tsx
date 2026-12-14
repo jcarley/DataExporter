@@ -1,0 +1,65 @@
+import { Button, Checkbox, TextInput } from "flowbite-react";
+import { Search } from "lucide-react";
+import { useState } from "react";
+import { useExporterStore } from "../stores/exporterStore";
+
+export default function TableList() {
+  const tables = useExporterStore((s) => s.tables);
+  const unticked = useExporterStore((s) => s.unticked);
+  const toggle = useExporterStore((s) => s.toggle);
+  const setAll = useExporterStore((s) => s.setAll);
+  const [query, setQuery] = useState("");
+
+  const q = query.trim().toLowerCase();
+  const rows = tables
+    .map((t) => ({ ...t, key: `${t.schema}.${t.name}` }))
+    .filter((t) => t.key.toLowerCase().includes(q));
+  const selected = tables.length - unticked.size;
+
+  return (
+    <section aria-label="Tables" className="rounded-xl border border-border bg-paper">
+      <div className="flex items-center gap-2 border-b border-border p-3">
+        <TextInput
+          type="search"
+          aria-label="Search tables"
+          placeholder="Search tables"
+          icon={() => <Search aria-hidden="true" className="size-4 text-muted" />}
+          className="flex-1"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        <Button color="alternative" onClick={() => setAll(true)}>
+          Select all
+        </Button>
+        <Button color="alternative" onClick={() => setAll(false)}>
+          Select none
+        </Button>
+      </div>
+      <table className="w-full text-sm">
+        <thead>
+          <tr className="border-b border-border text-left text-xs font-medium text-muted">
+            <th scope="col" className="w-10 px-3 py-2">
+              <span className="sr-only">Include</span>
+            </th>
+            <th scope="col" className="px-3 py-2 font-medium">Table</th>
+            <th scope="col" className="px-3 py-2 text-right font-medium">Rows</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((t) => (
+            <tr key={t.key} className="border-b border-border last:border-b-0">
+              <td className="px-3 py-2">
+                <Checkbox aria-label={t.key} checked={!unticked.has(t.key)} onChange={() => toggle(t.key)} />
+              </td>
+              <td className="px-3 py-2 font-mono text-[13px] text-ink">{t.key}</td>
+              <td className="px-3 py-2 text-right font-mono text-[13px] text-ink">{t.rowCount.toLocaleString()}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="border-t border-border px-3 py-2 text-xs text-muted">
+        {selected} of {tables.length} tables selected
+      </p>
+    </section>
+  );
+}
