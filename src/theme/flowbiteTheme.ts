@@ -19,6 +19,8 @@ export const flowbiteTheme = createTheme({
         "bg-primary text-paper hover:bg-primary-strong focus:ring-primary disabled:border disabled:border-border disabled:bg-fog disabled:text-muted",
       alternative:
         "border border-border bg-paper text-ink hover:bg-wash hover:text-ink focus:ring-primary disabled:bg-fog disabled:text-muted aria-disabled:bg-fog aria-disabled:text-muted aria-disabled:hover:bg-fog aria-disabled:hover:text-muted",
+      failure:
+        "bg-danger text-paper hover:bg-danger/90 focus:ring-primary disabled:border disabled:border-border disabled:bg-fog disabled:text-muted",
     },
   },
   textInput: {
