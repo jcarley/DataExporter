@@ -180,13 +180,75 @@ async fn refresh_twice_replaces_database() {
 #[tokio::test]
 #[ignore]
 async fn refresh_rejects_unsupported_table() {
-    exec(&source(), "SeedDb", "IF OBJECT_ID('dbo.Geo') IS NULL CREATE TABLE dbo.Geo (Id int, Shape geography)").await;
-    let r = refresh_with(&dest(), &["dbo.Customer", "dbo.Geo"]).await;
-    exec(&source(), "SeedDb", "DROP TABLE dbo.Geo").await;
-    match r {
+    // geography: CLR type; xml: tiberius 0.13 bulk load sends it in a form the server rejects.
+    for ty in ["geography", "xml"] {
+        exec(&source(), "SeedDb", &format!("IF OBJECT_ID('dbo.Odd') IS NOT NULL DROP TABLE dbo.Odd; CREATE TABLE dbo.Odd (Id int, V {ty})")).await;
+        let r = refresh_with(&dest(), &["dbo.Customer", "dbo.Odd"]).await;
+        exec(&source(), "SeedDb", "DROP TABLE dbo.Odd").await;
+        match r {
+            Err(AppError::RefreshFailed { step, table, message, .. }) => {
+                assert_eq!((step.as_str(), table.as_deref()), ("data", Some("dbo.Odd")), "{ty}");
+                assert_eq!(message, format!("This kind of table isn't supported yet: column [V] of type {ty}."));
+            }
+            other => panic!("{ty}: {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn refresh_copies_every_column_type_exactly() {
+    let s = refresh_with(&dest(), &["dbo.AllTypes"]).await.unwrap();
+    assert_eq!((s.tables_copied, s.rows_copied), (1, 4), "{s:?}");
+    // One line per row and column: the SHA-256 of the value's raw bytes, so any change to a value
+    // (rounding, re-encoding, truncation) shows, and NULL stays distinct from empty.
+    let cols = strings(&source(), "SeedDb", "SELECT name FROM sys.columns WHERE object_id = OBJECT_ID('dbo.AllTypes') AND name <> 'Id' ORDER BY column_id").await;
+    assert_eq!(cols.len(), 26, "{cols:?}");
+    let q = cols
+        .iter()
+        .map(|c| format!("SELECT CONCAT(Id, ' {c} ', ISNULL(CONVERT(varchar(70), HASHBYTES('SHA2_256', CONVERT(varbinary(max), [{c}])), 1), 'NULL')) FROM dbo.AllTypes"))
+        .collect::<Vec<_>>()
+        .join(" UNION ALL ")
+        + " ORDER BY 1";
+    let (src, dst) = (strings(&source(), "SeedDb", &q).await, strings(&dest(), "SeedLocal", &q).await);
+    assert_eq!(src.len(), 104);
+    let diff: Vec<_> = src.iter().zip(&dst).filter(|(a, b)| a != b).collect();
+    assert!(diff.is_empty() && src.len() == dst.len(), "changed values: {diff:#?}");
+}
+
+#[tokio::test]
+#[ignore]
+async fn refresh_fails_loudly_on_value_over_64kb() {
+    match refresh_with(&dest(), &["dbo.BigText"]).await {
         Err(AppError::RefreshFailed { step, table, message, .. }) => {
-            assert_eq!((step.as_str(), table.as_deref()), ("data", Some("dbo.Geo")));
-            assert!(message.starts_with("This kind of table isn't supported yet: "), "{message}");
+            assert_eq!((step.as_str(), table.as_deref()), ("data", Some("dbo.BigText")));
+            assert!(message.starts_with("A value is larger than 64 KB, which can't be copied yet. "), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn refresh_keeps_source_collation_and_uses_simple_recovery() {
+    refresh_seed().await;
+    let q = "SELECT CAST(DATABASEPROPERTYEX(DB_NAME(), 'Collation') AS nvarchar(128))";
+    let src = strings(&source(), "SeedDb", q).await;
+    assert_ne!(src, strings(&dest(), "master", "SELECT CAST(SERVERPROPERTY('Collation') AS nvarchar(128))").await, "seed must use a non-default collation");
+    assert_eq!(strings(&dest(), "SeedLocal", q).await, src);
+    assert_eq!(strings(&dest(), "master", "SELECT recovery_model_desc FROM sys.databases WHERE name = 'SeedLocal'").await, ["SIMPLE"]);
+}
+
+#[tokio::test]
+#[ignore]
+async fn source_failure_before_extract_is_labelled_extract() {
+    let exe = sqlpackage::locate().unwrap();
+    let mut src = source();
+    src.password = Some("Wrong#Pass9".into());
+    match refresh::run(&exe, &src, &dest(), &["dbo.Customer".into()], "", |_| {}).await {
+        Err(AppError::RefreshFailed { step, table: None, message, .. }) => {
+            assert_eq!(step, "extract");
+            assert!(!message.contains("Wrong#Pass9"), "{message}");
         }
         other => panic!("{other:?}"),
     }

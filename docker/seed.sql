@@ -9,7 +9,8 @@ BEGIN
   ALTER DATABASE SeedDb SET SINGLE_USER WITH ROLLBACK IMMEDIATE;
   DROP DATABASE SeedDb;
 END
-CREATE DATABASE SeedDb;
+-- Not the server default, so the refresh must carry the collation across.
+CREATE DATABASE SeedDb COLLATE Latin1_General_100_CI_AS_SC;
 GO
 -- Loopback to this instance; sa maps to itself.
 EXEC sp_addlinkedserver @server = 'REMOTE', @srvproduct = '', @provider = 'MSOLEDBSQL', @datasrc = 'localhost';
@@ -80,4 +81,48 @@ CREATE PROCEDURE dbo.GetCustomer @id int AS
 GO
 CREATE PROCEDURE dbo.RemoteCustomerProc AS
   SELECT Id, FirstName, LastName FROM REMOTE.SeedDb.dbo.Customer;
+GO
+-- Every column type the bulk copy must carry exactly: NULLs, minimums, maximums,
+-- non-ASCII text (varchar within the cp1252 code page), and (max) values at the
+-- largest size the copy supports (64 KB). Literals use CHAR/NCHAR so this file stays ASCII.
+CREATE TABLE dbo.AllTypes (
+  Id int NOT NULL PRIMARY KEY,
+  Dt datetime NULL, Sdt smalldatetime NULL, SdtNn smalldatetime NOT NULL DEFAULT '2000-01-01',
+  Dt2 datetime2(7) NULL, D date NULL, T time(7) NULL, Dto datetimeoffset(7) NULL,
+  B bit NULL, M money NULL, Sm smallmoney NULL, F float NULL, R real NULL,
+  Ti tinyint NULL, Si smallint NULL, Bi bigint NULL, N numeric(38,10) NULL, G uniqueidentifier NULL,
+  C char(10) NULL, Nc nchar(10) NULL, Vc varchar(50) NULL, Nv nvarchar(50) NULL,
+  VcMax varchar(max) NULL, NvMax nvarchar(max) NULL,
+  Bin binary(4) NULL, Vb varbinary(16) NULL, VbMax varbinary(max) NULL
+);
+GO
+INSERT dbo.AllTypes (Id) VALUES (1);
+INSERT dbo.AllTypes VALUES (2,
+  '1753-01-01T00:00:00', '1900-01-01 00:00', '1900-01-01 00:00',
+  '0001-01-01', '0001-01-01', '00:00:00', '0001-01-01T00:00:00-14:00',
+  0, -922337203685477.5808, -214748.3648, -1.79E+308, -3.40E+38,
+  0, -32768, -9223372036854775808, -9999999999999999999999999999.9999999999, '00000000-0000-0000-0000-000000000000',
+  '', N'', '', N'', '', N'', 0x00000000, 0x, 0x);
+INSERT dbo.AllTypes VALUES (3,
+  '9999-12-31T23:59:59.997', '2079-06-06 23:59', '2079-06-06 23:59',
+  '9999-12-31T23:59:59.9999999', '9999-12-31', '23:59:59.9999999', '9999-12-31T23:59:59.9999999+14:00',
+  1, 922337203685477.5807, 214748.3647, 1.79E+308, 3.40E+38,
+  255, 32767, 9223372036854775807, 9999999999999999999999999999.9999999999, 'FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF',
+  REPLICATE(CHAR(233), 10), REPLICATE(NCHAR(1076), 10), REPLICATE(CHAR(233), 50), REPLICATE(NCHAR(35486), 50),
+  REPLICATE(CAST(CHAR(233) AS varchar(max)), 65535), REPLICATE(CAST(NCHAR(35486) AS nvarchar(max)), 32767),
+  0xFFFFFFFF, 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF, CAST(REPLICATE(CAST('x' AS varchar(max)), 65535) AS varbinary(max)));
+INSERT dbo.AllTypes VALUES (4,
+  '2024-02-29T13:45:30.123', '2024-02-29 13:45', '2024-02-29 13:45',
+  '2024-02-29T13:45:30.1234567', '2024-02-29', '13:45:30.1234567', '2024-02-29T13:45:30.1234567+05:30',
+  1, 922337203685.4775, 1.5, 0.1, 0.1,
+  7, 7, 7, 1.5, '6F9619FF-8B86-D011-B42D-00C04FC964FF',
+  'caf' + CHAR(233), N'' + NCHAR(26085) + NCHAR(26412),
+  CAST(N'caf' + NCHAR(233) + N' na' + NCHAR(239) + N've ' + NCHAR(8364) AS varchar(50)),
+  N'' + NCHAR(937) + NCHAR(956) + N' ' + NCHAR(0xD83D) + NCHAR(0xDE00),
+  CAST(N'caf' + NCHAR(233) + N' ' + NCHAR(8364) AS varchar(max)), N'' + NCHAR(937) + N' ' + NCHAR(0xD83D) + NCHAR(0xDE00),
+  0x01, 0x0102, 0x00FF);
+GO
+-- One value over 64 KB: the copy can't stream it yet and must fail loudly, naming the table.
+CREATE TABLE dbo.BigText (Id int NOT NULL PRIMARY KEY, Body nvarchar(max) NULL);
+INSERT dbo.BigText VALUES (1, REPLICATE(CAST(N'x' AS nvarchar(max)), 40000));
 GO

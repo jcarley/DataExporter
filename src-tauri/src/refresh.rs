@@ -64,20 +64,25 @@ pub async fn run(
     let deploy = tmp.path().join("deploy.sql");
 
     // Checked before anything is dropped, so an unsupported or unknown selection leaves the destination untouched.
-    let mut src = db::connect(source, &source.database).await.map_err(|e| fail("data", None, e))?;
+    let mut src = db::connect(source, &source.database).await.map_err(|e| fail("extract", None, e))?;
     let selected = resolve_tables(&mut src, tables).await?;
+    let collation = source_collation(&mut src).await?;
 
     emit(RefreshEvent::Step { step: Step::Extract });
     sqlpackage::extract(exe, source, &dacpac).await?;
 
     emit(RefreshEvent::Step { step: Step::Drop });
-    recreate_database(dest).await?;
+    recreate_database(dest, &collation).await?;
 
     emit(RefreshEvent::Step { step: Step::Schema });
     sqlpackage::script(exe, &dacpac, dest, &deploy).await?;
     let text = tokio::fs::read_to_string(&deploy).await.map_err(|e| fail("schema", None, e))?;
     let mut dst = db::connect(dest, &dest.database).await.map_err(|e| fail("schema", None, e))?;
     let mut summary = RunSummary { skipped: run_script(&mut dst, &script::split(&text), &emit).await, ..Default::default() };
+    // After the script, which copies test's recovery model: a local copy needs no log backups,
+    // and SIMPLE keeps the bulk copy from growing the log.
+    let q = quote_ident(&dest.database);
+    dst.simple_query(format!("ALTER DATABASE {q} SET RECOVERY SIMPLE")).await.map_err(|e| fail("schema", None, e))?.into_results().await.map_err(|e| fail("schema", None, e))?;
 
     emit(RefreshEvent::Step { step: Step::Data });
     let total = selected.len();
@@ -87,7 +92,7 @@ pub async fn run(
             continue;
         }
         emit(RefreshEvent::TableStarted { table: t.key.clone(), index: i + 1, total, row_count: t.row_count });
-        let rows = copy_table(&mut src, &mut dst, t, &emit).await.map_err(|e| fail("data", Some(&t.key), e))?;
+        let rows = copy_table(&mut src, &mut dst, t, &emit).await.map_err(|e| fail("data", Some(&t.key), copy_error(e)))?;
         summary.tables_copied += 1;
         summary.rows_copied += rows;
     }
@@ -98,6 +103,16 @@ pub async fn run(
     emit(RefreshEvent::Step { step: Step::Cleanup });
     tmp.close().map_err(|e| fail("cleanup", None, e))?;
     Ok(summary)
+}
+
+/// tiberius 0.13 bulk load can't send a (max) value over 65,535 bytes; say so plainly.
+fn copy_error(e: tiberius::error::Error) -> String {
+    match e {
+        tiberius::error::Error::BulkInput(m) if m.contains("exceed column limit") => {
+            format!("A value is larger than 64 KB, which can't be copied yet. ({m})")
+        }
+        e => e.to_string(),
+    }
 }
 
 fn fail(step: &str, table: Option<&str>, e: impl std::fmt::Display) -> AppError {
@@ -118,9 +133,9 @@ async fn resolve_tables(src: &mut Client, keys: &[String]) -> Result<Vec<Table>,
                WHEN t.is_memory_optimized = 1 THEN N'memory-optimized table' \
                ELSE (SELECT TOP 1 N'column ' + QUOTENAME(c.name) + N' of type ' + TYPE_NAME(c.user_type_id) FROM sys.columns c \
                      WHERE c.object_id = t.object_id AND (TYPE_NAME(c.user_type_id) IN ('hierarchyid', 'geometry', 'geography') \
-                       OR TYPE_NAME(c.system_type_id) = 'sql_variant') ORDER BY c.column_id) END \
+                       OR TYPE_NAME(c.system_type_id) IN ('sql_variant', 'xml')) ORDER BY c.column_id) END \
         FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id WHERE t.is_ms_shipped = 0";
-    let rows = src.simple_query(sql).await.map_err(|e| fail("data", None, e))?.into_first_result().await.map_err(|e| fail("data", None, e))?;
+    let rows = src.simple_query(sql).await.map_err(|e| fail("extract", None, e))?.into_first_result().await.map_err(|e| fail("extract", None, e))?;
     keys.iter()
         .map(|key| {
             let r = rows
@@ -136,16 +151,33 @@ async fn resolve_tables(src: &mut Client, keys: &[String]) -> Result<Vec<Table>,
         .collect()
 }
 
-async fn recreate_database(dest: &Connection) -> Result<(), AppError> {
+/// The source database's collation, so the local copy sorts and compares like test.
+async fn source_collation(src: &mut Client) -> Result<String, AppError> {
+    let f = |e: &dyn std::fmt::Display| fail("extract", None, e);
+    let row = src.simple_query("SELECT CAST(DATABASEPROPERTYEX(DB_NAME(), 'Collation') AS nvarchar(128))").await.map_err(|e| f(&e))?.into_row().await.map_err(|e| f(&e))?;
+    let name = row.and_then(|r| r.get::<&str, _>(0).map(str::to_string)).unwrap_or_default();
+    if !is_plain_name(&name) {
+        return Err(f(&format!("Unexpected source collation {name:?}.")));
+    }
+    Ok(name)
+}
+
+/// Spliced into CREATE DATABASE, so only `[A-Za-z0-9_]+` is accepted.
+fn is_plain_name(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+async fn recreate_database(dest: &Connection, collation: &str) -> Result<(), AppError> {
     let f = |e: &dyn std::fmt::Display| fail("drop", None, e);
     let mut master = db::connect(dest, "master").await.map_err(|e| f(&e))?;
     let q = quote_ident(&dest.database);
     let row = master.query("SELECT CAST(CASE WHEN DB_ID(@P1) IS NULL THEN 0 ELSE 1 END AS int)", &[&dest.database]).await.map_err(|e| f(&e))?.into_row().await.map_err(|e| f(&e))?;
-    let sql = if row.and_then(|r| r.get::<i32, _>(0)) == Some(1) {
-        format!("ALTER DATABASE {q} SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE {q}; CREATE DATABASE {q};")
+    let drop = if row.and_then(|r| r.get::<i32, _>(0)) == Some(1) {
+        format!("ALTER DATABASE {q} SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE {q}; ")
     } else {
-        format!("CREATE DATABASE {q};")
+        String::new()
     };
+    let sql = format!("{drop}CREATE DATABASE {q} COLLATE {collation};");
     master.simple_query(sql).await.map_err(|e| f(&e))?.into_results().await.map_err(|e| f(&e))?;
     Ok(())
 }
@@ -191,9 +223,16 @@ const PROGRESS_EVERY: u64 = 10_000;
 
 async fn copy_table(src: &mut Client, dst: &mut Client, t: &Table, emit: &impl Fn(RefreshEvent)) -> tiberius::Result<u64> {
     // Computed and rowversion columns can't be inserted; the destination computes and generates them.
-    let cols: Vec<String> = src
+    // Read as other types where tiberius 0.13 would change the value or send it wrongly:
+    // money decodes to f64 (loses digits), and a nullable smalldatetime is declared to the server as datetime.
+    let cols: Vec<(String, String)> = src
         .query(
-            "SELECT QUOTENAME(c.name) FROM sys.columns c WHERE c.object_id = OBJECT_ID(@P1) \
+            "SELECT QUOTENAME(c.name), CASE \
+               WHEN TYPE_NAME(c.system_type_id) = 'money' THEN 'CAST(' + QUOTENAME(c.name) + ' AS decimal(19, 4))' \
+               WHEN TYPE_NAME(c.system_type_id) = 'smallmoney' THEN 'CAST(' + QUOTENAME(c.name) + ' AS decimal(10, 4))' \
+               WHEN TYPE_NAME(c.system_type_id) = 'smalldatetime' AND c.is_nullable = 1 THEN 'CAST(' + QUOTENAME(c.name) + ' AS datetime)' \
+               ELSE QUOTENAME(c.name) END \
+             FROM sys.columns c WHERE c.object_id = OBJECT_ID(@P1) \
              AND c.is_computed = 0 AND TYPE_NAME(c.system_type_id) <> 'timestamp' ORDER BY c.column_id",
             &[&t.quoted],
         )
@@ -201,13 +240,14 @@ async fn copy_table(src: &mut Client, dst: &mut Client, t: &Table, emit: &impl F
         .into_first_result()
         .await?
         .iter()
-        .map(|r| r.get::<&str, _>(0).unwrap_or_default().to_string())
+        .map(|r| (r.get::<&str, _>(0).unwrap_or_default().to_string(), r.get::<&str, _>(1).unwrap_or_default().to_string()))
         .collect();
-    let col_refs: Vec<&str> = cols.iter().map(String::as_str).collect();
+    let col_refs: Vec<&str> = cols.iter().map(|(name, _)| name.as_str()).collect();
+    let select: Vec<&str> = cols.iter().map(|(_, expr)| expr.as_str()).collect();
     let q = &t.quoted;
     dst.simple_query(format!("ALTER TABLE {q} NOCHECK CONSTRAINT ALL; DISABLE TRIGGER ALL ON {q};")).await?.into_results().await?;
 
-    let mut rows = src.simple_query(format!("SELECT {} FROM {q}", cols.join(", "))).await?.into_row_stream();
+    let mut rows = src.simple_query(format!("SELECT {} FROM {q}", select.join(", "))).await?.into_row_stream();
     let opts = SqlBulkCopyOption::KeepIdentity | SqlBulkCopyOption::KeepNulls | SqlBulkCopyOption::TableLock;
     let mut bulk = dst.bulk_insert_with_options(q, &col_refs, opts, &[]).await?;
     let mut n = 0u64;
@@ -266,6 +306,14 @@ mod tests {
         assert!(is_sqlcmd_control(&batch(check, None)));
         assert!(is_sqlcmd_control(&batch("USE [SeedLocal];", None)));
         assert!(is_sqlcmd_control(&batch("  SET NOEXEC OFF;  ", None)));
+    }
+
+    #[test]
+    fn collation_must_be_a_plain_name() {
+        assert!(is_plain_name("Latin1_General_100_CI_AS_SC"));
+        assert!(!is_plain_name(""));
+        assert!(!is_plain_name("Latin1; DROP DATABASE x"));
+        assert!(!is_plain_name("Latin1]"));
     }
 
     #[test]
