@@ -15,7 +15,8 @@ fn internal(what: &str, e: impl std::fmt::Display) -> AppError {
 fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), AppError> {
     std::fs::create_dir_all(dir).map_err(|e| internal("create settings folder", e))?;
     let tmp = dir.join(format!("{name}.tmp"));
-    std::fs::write(&tmp, bytes).map_err(|e| internal("write settings", e))?;
+    let write = |mut f: std::fs::File| std::io::Write::write_all(&mut f, bytes).and_then(|_| f.sync_all());
+    std::fs::File::create(&tmp).and_then(write).map_err(|e| internal("write settings", e))?;
     std::fs::rename(&tmp, dir.join(name)).map_err(|e| internal("replace settings", e))
 }
 
@@ -56,7 +57,8 @@ fn selection_key(c: &Connection) -> String {
 
 fn read_selections(dir: &Path) -> Result<Selections, AppError> {
     match std::fs::read(dir.join(SELECTIONS)) {
-        Ok(b) => serde_json::from_slice(&b).map_err(|e| internal("parse selections", e)),
+        // A corrupt file only loses saved unticks; it must not block loading or saving.
+        Ok(b) => Ok(serde_json::from_slice(&b).unwrap_or_default()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Selections::new()),
         Err(e) => Err(internal("read selections", e)),
     }
@@ -149,6 +151,16 @@ mod tests {
         assert!(load_unticked(d.path(), &conn("srvA", "Db2")).unwrap().is_empty());
         assert_eq!(load_unticked(d.path(), &conn("SRVA", "db1")).unwrap(), vec!["dbo.A".to_string()]);
         assert_eq!(load_unticked(d.path(), &conn("srvA", "Db3")).unwrap(), vec!["dbo.B".to_string()]);
+    }
+
+    #[test]
+    fn corrupt_selections_read_as_empty_and_are_replaced() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("selections.json"), b"{ not json").unwrap();
+        let c = conn("srvA", "Db1");
+        assert!(load_unticked(d.path(), &c).unwrap().is_empty());
+        save_unticked(d.path(), &c, &["dbo.A".into()]).unwrap();
+        assert_eq!(load_unticked(d.path(), &c).unwrap(), vec!["dbo.A".to_string()]);
     }
 
     #[test]
