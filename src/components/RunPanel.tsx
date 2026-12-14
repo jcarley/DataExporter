@@ -1,6 +1,6 @@
 import { CircleAlert, CircleCheck, CircleDashed, Loader } from "lucide-react";
 import { useExporterStore } from "../stores/exporterStore";
-import type { RefreshEvent, Step } from "../lib/exporterClient";
+import type { Step } from "../lib/exporterClient";
 
 const STEPS: { step: Step; label: string }[] = [
   { step: "extract", label: "Extract schema" },
@@ -12,24 +12,12 @@ const STEPS: { step: Step; label: string }[] = [
 const LABELS: Record<string, string> = { ...Object.fromEntries(STEPS.map((s) => [s.step, s.label])), cleanup: "Clean up" };
 const n = (v: number) => v.toLocaleString("en-US");
 
-function lastOf(events: RefreshEvent[], match: (e: RefreshEvent) => boolean) {
-  return [...events].reverse().find(match);
-}
-function last<K extends RefreshEvent["kind"]>(events: RefreshEvent[], kind: K) {
-  return lastOf(events, (e) => e.kind === kind) as Extract<RefreshEvent, { kind: K }> | undefined;
-}
-
 export default function RunPanel() {
-  const { status, events, summary, error } = useExporterStore((s) => s.run);
+  const { status, step: current, schema, table, summary, error } = useExporterStore((s) => s.run);
   if (status === "idle") return null;
 
-  const current = last(events, "step")?.step;
   // Cleanup follows the last shown step, so every shown step counts as done.
   const currentIdx = current === "cleanup" ? STEPS.length : STEPS.findIndex((s) => s.step === current);
-  const schema = last(events, "schemaProgress");
-  const table = last(events, "tableStarted");
-  const rows = table && lastOf(events, (e) => e.kind === "tableRows" && e.table === table.table);
-  const rowsDone = rows && rows.kind === "tableRows" ? rows.rows : 0;
 
   return (
     <section aria-label="Refresh progress" className="rounded-xl border border-border bg-paper p-4">
@@ -64,14 +52,14 @@ export default function RunPanel() {
       </ol>
       {status === "running" && table && current === "data" && (
         <p className="mt-3 text-sm text-muted">
-          <span className="font-mono text-ink">{table.table}</span>{" "}
+          <span className="font-mono text-ink">{table.name}</span>{" "}
           <span className="font-mono">
-            {n(rowsDone)} / {n(table.rowCount)} rows
+            {n(table.rows)} / {n(table.rowCount)} rows
           </span>
         </p>
       )}
       {status === "done" && summary && (
-        <div className="mt-4 space-y-3 border-t border-border pt-4 text-sm">
+        <div role="status" className="mt-4 space-y-3 border-t border-border pt-4 text-sm">
           <p className="flex items-center gap-1.5 font-semibold text-success">
             <CircleCheck aria-hidden="true" className="size-4 shrink-0" />
             Refresh complete
@@ -90,8 +78,9 @@ export default function RunPanel() {
                 {`${summary.skipped.length} objects couldn't be created and were skipped`}
               </p>
               <ul className="mt-2 space-y-1">
-                {summary.skipped.map((o) => (
-                  <li key={o.object}>
+                {summary.skipped.map((o, i) => (
+                  // Index key: the same object name can be listed more than once.
+                  <li key={i}>
                     <span className="font-mono">{o.object}</span> <span className="block">{o.error}</span>
                   </li>
                 ))}

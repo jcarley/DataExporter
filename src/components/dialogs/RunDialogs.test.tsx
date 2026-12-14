@@ -26,12 +26,14 @@ beforeEach(() => {
   vi.resetAllMocks();
   m.checkSqlpackage.mockResolvedValue("/usr/bin/sqlpackage");
   m.connectionsExist.mockResolvedValue(false);
+  const source = conn("test-srv", "SeedDb");
   useExporterStore.setState({
     sqlpackage: "found",
     lock: "none",
-    source: conn("test-srv", "SeedDb"),
+    source,
+    tablesFor: source,
     destination: conn("localhost", "SeedLocal"),
-    run: { status: "idle", events: [] },
+    run: { status: "idle" },
     needsPassword: false,
   });
 });
@@ -69,6 +71,13 @@ describe("refresh run dialogs", () => {
     await waitFor(() => expect(m.startRefresh).toHaveBeenCalled());
     expect(m.startRefresh.mock.calls[0][2]).toEqual(["dbo.A"]);
     expect(await screen.findByText("Refresh complete")).toBeVisible();
+  });
+
+  it("Refresh stays disabled until the source's tables are loaded", () => {
+    useExporterStore.setState({ tablesFor: null });
+    render(<RefreshPage />);
+    expect(screen.getByRole("button", { name: "Refresh local database" })).toBeDisabled();
+    expect(screen.getByText("Test the source connection to load its tables.")).toBeVisible();
   });
 
   it("confirm requires exact database name", async () => {

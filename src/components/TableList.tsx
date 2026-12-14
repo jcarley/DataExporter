@@ -1,15 +1,18 @@
 import { Button, Checkbox, TextInput } from "flowbite-react";
-import { Search } from "lucide-react";
+import { CircleAlert, Search } from "lucide-react";
 import { useState } from "react";
 import { useExporterStore } from "../stores/exporterStore";
 
 export default function TableList() {
-  const tables = useExporterStore((s) => s.tables);
+  const loaded = useExporterStore((s) => s.tablesFor === s.source);
+  const all = useExporterStore((s) => s.tables);
+  const error = useExporterStore((s) => s.tablesError);
   const unticked = useExporterStore((s) => s.unticked);
   const toggle = useExporterStore((s) => s.toggle);
   const setAll = useExporterStore((s) => s.setAll);
   const [query, setQuery] = useState("");
 
+  const tables = loaded ? all : [];
   const q = query.trim().toLowerCase();
   const rows = tables
     .map((t) => ({ ...t, key: `${t.schema}.${t.name}` }))
@@ -35,6 +38,15 @@ export default function TableList() {
           Select none
         </Button>
       </div>
+      {error && (
+        <p role="alert" className="flex items-center gap-1.5 border-b border-border px-3 py-2 text-sm text-danger">
+          <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
+          {`Couldn't load tables: ${"message" in error ? error.message : "Try again."}`}
+        </p>
+      )}
+      {!loaded && !error && (
+        <p className="border-b border-border px-3 py-2 text-sm text-muted">Test the source connection to load its tables.</p>
+      )}
       <table className="w-full text-sm">
         <thead>
           <tr className="border-b border-border text-left text-xs font-medium text-muted">

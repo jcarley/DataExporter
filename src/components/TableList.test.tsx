@@ -6,6 +6,8 @@ import TableList from "./TableList";
 
 beforeEach(() =>
   useExporterStore.setState({
+    tablesFor: useExporterStore.getState().source,
+    tablesError: undefined,
     tables: [
       { schema: "dbo", name: "Orders", rowCount: 12345 },
       { schema: "dbo", name: "Users", rowCount: 3 },
@@ -29,6 +31,19 @@ describe("TableList", () => {
     expect(screen.getByText("3 of 3 tables selected")).toBeVisible();
     await userEvent.click(screen.getByRole("checkbox", { name: "dbo.Users" }));
     expect(screen.getByText("2 of 3 tables selected")).toBeVisible();
+  });
+
+  it("hides a list loaded for a different source and says how to load it", () => {
+    useExporterStore.setState({ tablesFor: null });
+    render(<TableList />);
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.getByText("Test the source connection to load its tables.")).toBeVisible();
+  });
+
+  it("shows a table load failure", () => {
+    useExporterStore.setState({ tablesFor: null, tablesError: { kind: "connection", message: "Login failed" } });
+    render(<TableList />);
+    expect(screen.getByRole("alert")).toHaveTextContent("Couldn't load tables: Login failed");
   });
 
   it("select none unticks all", async () => {

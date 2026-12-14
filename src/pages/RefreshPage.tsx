@@ -17,12 +17,17 @@ import { useExporterStore } from "../stores/exporterStore";
 export default function RefreshPage() {
   const startup = useExporterStore((s) => s.startup);
   const failed = useExporterStore((s) => s.startupError !== undefined && s.sqlpackage !== "missing");
-  const { source, destination, setSource, setDestination, loadTables } = useExporterStore();
+  const source = useExporterStore((s) => s.source);
+  const destination = useExporterStore((s) => s.destination);
+  const setSource = useExporterStore((s) => s.setSource);
+  const setDestination = useExporterStore((s) => s.setDestination);
+  const loadTables = useExporterStore((s) => s.loadTables);
+  const tablesLoaded = useExporterStore((s) => s.tablesFor === s.source);
   const refresh = useExporterStore((s) => s.refresh);
   const running = useExporterStore((s) => s.run.status === "running");
   const [confirming, setConfirming] = useState(false);
   const [blocked, setBlocked] = useState<string | null>(null);
-  const incomplete = !source.server || !source.database || !destination.server || !destination.database;
+  const incomplete = !tablesLoaded || !source.server || !source.database || !destination.server || !destination.database;
 
   const start = async () => {
     setBlocked(null);
