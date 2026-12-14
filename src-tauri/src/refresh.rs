@@ -9,7 +9,7 @@ use crate::sqlpackage;
 use futures_util::TryStreamExt;
 use serde::Serialize;
 use std::path::Path;
-use tiberius::{SqlBulkCopyOption, TokenRow};
+use tiberius::{Query, SqlBulkCopyOption, TokenRow};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -47,6 +47,8 @@ pub struct RunSummary {
     pub tables_copied: usize,
     pub rows_copied: u64,
     pub tables_skipped: Vec<String>,
+    /// Copied with INSERTs (an xml column, or a value over 64 KB), in copy order.
+    pub tables_row_by_row: Vec<String>,
 }
 
 pub async fn run(
@@ -92,7 +94,25 @@ pub async fn run(
             continue;
         }
         emit(RefreshEvent::TableStarted { table: t.key.clone(), index: i + 1, total, row_count: t.row_count });
-        let rows = copy_table(&mut src, &mut dst, t, &emit).await.map_err(|e| fail("data", Some(&t.key), copy_error(e)))?;
+        let f = |e: &dyn std::fmt::Display| fail("data", Some(&t.key), e);
+        let rows = if t.has_xml {
+            summary.tables_row_by_row.push(t.key.clone());
+            insert_table(&mut src, &mut dst, t, &emit).await.map_err(|e| f(&e))?
+        } else {
+            match copy_table(&mut src, &mut dst, t, &emit).await {
+                Ok(n) => n,
+                Err(e) if is_too_large(&e) => {
+                    // The source stream and the bulk load are mid-flight: start again on fresh connections.
+                    src = db::connect(source, &source.database).await.map_err(|e| f(&e))?;
+                    dst = db::connect(dest, &dest.database).await.map_err(|e| f(&e))?;
+                    // Not TRUNCATE: it fails on a table a foreign key references, even with constraints disabled.
+                    dst.simple_query(format!("DELETE FROM {}", t.quoted)).await.map_err(|e| f(&e))?.into_results().await.map_err(|e| f(&e))?;
+                    summary.tables_row_by_row.push(t.key.clone());
+                    insert_table(&mut src, &mut dst, t, &emit).await.map_err(|e| f(&e))?
+                }
+                Err(e) => return Err(f(&e)),
+            }
+        };
         summary.tables_copied += 1;
         summary.rows_copied += rows;
     }
@@ -105,14 +125,9 @@ pub async fn run(
     Ok(summary)
 }
 
-/// tiberius 0.13 bulk load can't send a (max) value over 65,535 bytes; say so plainly.
-fn copy_error(e: tiberius::error::Error) -> String {
-    match e {
-        tiberius::error::Error::BulkInput(m) if m.contains("exceed column limit") => {
-            format!("A value is larger than 64 KB, which can't be copied yet. ({m})")
-        }
-        e => e.to_string(),
-    }
+/// tiberius 0.13 bulk load can't send a (max) value over 65,535 bytes; such tables fall back to inserts.
+fn is_too_large(e: &tiberius::error::Error) -> bool {
+    matches!(e, tiberius::error::Error::BulkInput(m) if m.contains("exceed column limit"))
 }
 
 fn fail(step: &str, table: Option<&str>, e: impl std::fmt::Display) -> AppError {
@@ -123,9 +138,11 @@ struct Table {
     key: String,
     quoted: String,
     row_count: i64,
+    /// tiberius 0.13 bulk load sends xml in a form the server rejects, so these tables use inserts.
+    has_xml: bool,
 }
 
-/// Matches `schema.name` keys to source tables and rejects kinds the bulk copy can't handle.
+/// Matches `schema.name` keys to source tables and rejects kinds the copy can't handle.
 async fn resolve_tables(src: &mut Client, keys: &[String]) -> Result<Vec<Table>, AppError> {
     let sql = "SELECT s.name, t.name, CAST(COALESCE((SELECT SUM(p.rows) FROM sys.partitions p \
             WHERE p.object_id = t.object_id AND p.index_id IN (0, 1)), 0) AS bigint), \
@@ -133,7 +150,8 @@ async fn resolve_tables(src: &mut Client, keys: &[String]) -> Result<Vec<Table>,
                WHEN t.is_memory_optimized = 1 THEN N'memory-optimized table' \
                ELSE (SELECT TOP 1 N'column ' + QUOTENAME(c.name) + N' of type ' + TYPE_NAME(c.user_type_id) FROM sys.columns c \
                      WHERE c.object_id = t.object_id AND (TYPE_NAME(c.user_type_id) IN ('hierarchyid', 'geometry', 'geography') \
-                       OR TYPE_NAME(c.system_type_id) IN ('sql_variant', 'xml')) ORDER BY c.column_id) END \
+                       OR TYPE_NAME(c.system_type_id) = 'sql_variant') ORDER BY c.column_id) END, \
+          CASE WHEN EXISTS (SELECT 1 FROM sys.columns c WHERE c.object_id = t.object_id AND TYPE_NAME(c.system_type_id) = 'xml') THEN 1 ELSE 0 END \
         FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id WHERE t.is_ms_shipped = 0";
     let rows = src.simple_query(sql).await.map_err(|e| fail("extract", None, e))?.into_first_result().await.map_err(|e| fail("extract", None, e))?;
     keys.iter()
@@ -146,7 +164,7 @@ async fn resolve_tables(src: &mut Client, keys: &[String]) -> Result<Vec<Table>,
                 return Err(fail("data", Some(key), format!("This kind of table isn't supported yet: {reason}.")));
             }
             let (schema, name) = (r.get::<&str, _>(0).unwrap_or_default(), r.get::<&str, _>(1).unwrap_or_default());
-            Ok(Table { key: key.clone(), quoted: format!("{}.{}", quote_ident(schema), quote_ident(name)), row_count: r.get(2).unwrap_or(0) })
+            Ok(Table { key: key.clone(), quoted: format!("{}.{}", quote_ident(schema), quote_ident(name)), row_count: r.get(2).unwrap_or(0), has_xml: r.get::<i32, _>(4) == Some(1) })
         })
         .collect()
 }
@@ -221,16 +239,19 @@ async fn exists(c: &mut Client, quoted: &str, kind: &str) -> tiberius::Result<bo
 
 const PROGRESS_EVERY: u64 = 10_000;
 
-async fn copy_table(src: &mut Client, dst: &mut Client, t: &Table, emit: &impl Fn(RefreshEvent)) -> tiberius::Result<u64> {
+/// Column names and the SELECT expression each is read with, shared by the bulk and insert paths.
+async fn copy_columns(src: &mut Client, t: &Table) -> tiberius::Result<Vec<(String, String)>> {
     // Computed and rowversion columns can't be inserted; the destination computes and generates them.
     // Read as other types where tiberius 0.13 would change the value or send it wrongly:
     // money decodes to f64 (loses digits), and a nullable smalldatetime is declared to the server as datetime.
-    let cols: Vec<(String, String)> = src
+    // xml is read as text without its declaration, so inserting it back into the xml column converts cleanly.
+    Ok(src
         .query(
             "SELECT QUOTENAME(c.name), CASE \
                WHEN TYPE_NAME(c.system_type_id) = 'money' THEN 'CAST(' + QUOTENAME(c.name) + ' AS decimal(19, 4))' \
                WHEN TYPE_NAME(c.system_type_id) = 'smallmoney' THEN 'CAST(' + QUOTENAME(c.name) + ' AS decimal(10, 4))' \
                WHEN TYPE_NAME(c.system_type_id) = 'smalldatetime' AND c.is_nullable = 1 THEN 'CAST(' + QUOTENAME(c.name) + ' AS datetime)' \
+               WHEN TYPE_NAME(c.system_type_id) = 'xml' THEN 'CAST(' + QUOTENAME(c.name) + ' AS nvarchar(max))' \
                ELSE QUOTENAME(c.name) END \
              FROM sys.columns c WHERE c.object_id = OBJECT_ID(@P1) \
              AND c.is_computed = 0 AND TYPE_NAME(c.system_type_id) <> 'timestamp' ORDER BY c.column_id",
@@ -241,7 +262,11 @@ async fn copy_table(src: &mut Client, dst: &mut Client, t: &Table, emit: &impl F
         .await?
         .iter()
         .map(|r| (r.get::<&str, _>(0).unwrap_or_default().to_string(), r.get::<&str, _>(1).unwrap_or_default().to_string()))
-        .collect();
+        .collect())
+}
+
+async fn copy_table(src: &mut Client, dst: &mut Client, t: &Table, emit: &impl Fn(RefreshEvent)) -> tiberius::Result<u64> {
+    let cols = copy_columns(src, t).await?;
     let col_refs: Vec<&str> = cols.iter().map(|(name, _)| name.as_str()).collect();
     let select: Vec<&str> = cols.iter().map(|(_, expr)| expr.as_str()).collect();
     let q = &t.quoted;
@@ -267,6 +292,60 @@ async fn copy_table(src: &mut Client, dst: &mut Client, t: &Table, emit: &impl F
     // Re-enabled without WITH CHECK: an unselected parent table may be empty, so existing rows aren't validated.
     dst.simple_query(format!("ALTER TABLE {q} CHECK CONSTRAINT ALL; ENABLE TRIGGER ALL ON {q};")).await?.into_results().await?;
     Ok(n)
+}
+
+/// The slow path: parameterised multi-row INSERTs, which carry xml and values of any size exactly.
+async fn insert_table(src: &mut Client, dst: &mut Client, t: &Table, emit: &impl Fn(RefreshEvent)) -> tiberius::Result<u64> {
+    let cols = copy_columns(src, t).await?;
+    let names: Vec<&str> = cols.iter().map(|(name, _)| name.as_str()).collect();
+    let select: Vec<&str> = cols.iter().map(|(_, expr)| expr.as_str()).collect();
+    let q = &t.quoted;
+    dst.simple_query(format!("ALTER TABLE {q} NOCHECK CONSTRAINT ALL; DISABLE TRIGGER ALL ON {q};")).await?.into_results().await?;
+    let identity = dst.query("SELECT CAST(OBJECTPROPERTY(OBJECT_ID(@P1), 'TableHasIdentity') AS int)", &[q]).await?.into_row().await?.and_then(|r| r.get::<i32, _>(0)) == Some(1);
+    if identity {
+        dst.simple_query(format!("SET IDENTITY_INSERT {q} ON")).await?.into_results().await?;
+    }
+
+    let head = format!("INSERT INTO {q} ({}) VALUES ", names.join(", "));
+    let per = rows_per_insert(cols.len());
+    let mut rows = src.simple_query(format!("SELECT {} FROM {q}", select.join(", "))).await?.into_row_stream();
+    let mut buf = Vec::with_capacity(per);
+    let mut n = 0u64;
+    loop {
+        let row = rows.try_next().await?;
+        let done = row.is_none();
+        buf.extend(row);
+        if buf.len() == per || (done && !buf.is_empty()) {
+            let values: Vec<String> = (0..buf.len())
+                .map(|r| format!("({})", (1..=cols.len()).map(|c| format!("@P{}", r * cols.len() + c)).collect::<Vec<_>>().join(", ")))
+                .collect();
+            let mut query = Query::new(head.clone() + &values.join(", "));
+            let before = n;
+            n += buf.len() as u64;
+            buf.drain(..).flatten().for_each(|v| query.bind(v));
+            query.execute(dst).await?;
+            if n / PROGRESS_EVERY > before / PROGRESS_EVERY {
+                emit(RefreshEvent::TableRows { table: t.key.clone(), rows: n });
+            }
+        }
+        if done {
+            break;
+        }
+    }
+    drop(rows);
+    emit(RefreshEvent::TableRows { table: t.key.clone(), rows: n });
+
+    if identity {
+        dst.simple_query(format!("SET IDENTITY_INSERT {q} OFF")).await?.into_results().await?;
+    }
+    // Re-enabled without WITH CHECK, as in `copy_table`.
+    dst.simple_query(format!("ALTER TABLE {q} CHECK CONSTRAINT ALL; ENABLE TRIGGER ALL ON {q};")).await?.into_results().await?;
+    Ok(n)
+}
+
+/// Rows per INSERT: under SQL Server's 2,100 parameters and 1,000 rows per VALUES list.
+fn rows_per_insert(columns: usize) -> usize {
+    (2000 / columns.max(1)).clamp(1, 1000)
 }
 
 /// Sets each destination sequence so its next value follows the source's last used one.
@@ -314,6 +393,15 @@ mod tests {
         assert!(!is_plain_name(""));
         assert!(!is_plain_name("Latin1; DROP DATABASE x"));
         assert!(!is_plain_name("Latin1]"));
+    }
+
+    #[test]
+    fn rows_per_insert_stays_under_server_limits() {
+        assert_eq!(rows_per_insert(1), 1000);
+        assert_eq!(rows_per_insert(2), 1000);
+        assert_eq!(rows_per_insert(3), 666);
+        assert_eq!(rows_per_insert(2000), 1);
+        assert_eq!(rows_per_insert(2500), 1);
     }
 
     #[test]

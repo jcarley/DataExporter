@@ -84,7 +84,7 @@ CREATE PROCEDURE dbo.RemoteCustomerProc AS
 GO
 -- Every column type the bulk copy must carry exactly: NULLs, minimums, maximums,
 -- non-ASCII text (varchar within the cp1252 code page), and (max) values at the
--- largest size the copy supports (64 KB). Literals use CHAR/NCHAR so this file stays ASCII.
+-- largest size the bulk copy supports (64 KB). Literals use CHAR/NCHAR so this file stays ASCII.
 CREATE TABLE dbo.AllTypes (
   Id int NOT NULL PRIMARY KEY,
   Dt datetime NULL, Sdt smalldatetime NULL, SdtNn smalldatetime NOT NULL DEFAULT '2000-01-01',
@@ -122,7 +122,30 @@ INSERT dbo.AllTypes VALUES (4,
   CAST(N'caf' + NCHAR(233) + N' ' + NCHAR(8364) AS varchar(max)), N'' + NCHAR(937) + N' ' + NCHAR(0xD83D) + NCHAR(0xDE00),
   0x01, 0x0102, 0x00FF);
 GO
--- One value over 64 KB: the copy can't stream it yet and must fail loudly, naming the table.
-CREATE TABLE dbo.BigText (Id int NOT NULL PRIMARY KEY, Body nvarchar(max) NULL);
-INSERT dbo.BigText VALUES (1, REPLICATE(CAST(N'x' AS nvarchar(max)), 40000));
+-- xml can't go through the bulk copy, so this table takes the insert path: a declaration,
+-- non-ASCII text, a NULL and a 300 KB document.
+CREATE TABLE dbo.Documents (Id int IDENTITY(1,1) PRIMARY KEY, Title nvarchar(100) NOT NULL, Body xml NULL);
+GO
+INSERT dbo.Documents (Title, Body) VALUES
+  (N'plain', N'<doc>a</doc>'),
+  (N'declared', N'<?xml version="1.0"?><doc>' + NCHAR(252) + N' ' + NCHAR(26481) + NCHAR(20140) + N'</doc>'),
+  (N'empty', NULL),
+  (N'large', N'<doc>' + REPLICATE(CAST(N'z' AS nvarchar(max)), 150000) + N'</doc>');
+GO
+-- 5,000 small rows then one 200 KB row: the bulk copy fails mid-stream and falls back to inserts.
+-- Latin holds cp1252 text (e acute, u umlaut, pound, euro) on a few rows, around the big row too.
+-- Id 17 is deleted so the identity gap must be kept.
+CREATE TABLE dbo.Notes (Id int IDENTITY(1,1) PRIMARY KEY, Body nvarchar(max) NULL, Latin varchar(max) NULL);
+CREATE TABLE dbo.NoteTags (Id int PRIMARY KEY, NoteId int NOT NULL REFERENCES dbo.Notes(Id));
+GO
+INSERT dbo.Notes (Body, Latin)
+SELECT TOP (5000) CONCAT(N'note ', n),
+  CASE WHEN n % 1000 = 0 OR n >= 4998 THEN 'caf' + CHAR(233) + ' ' + CHAR(252) + ' ' + CHAR(163) + ' ' + CHAR(128) END
+FROM (SELECT ROW_NUMBER() OVER (ORDER BY (SELECT 1)) n FROM sys.all_objects a CROSS JOIN sys.all_objects b) t
+ORDER BY n;
+INSERT dbo.Notes (Body, Latin) VALUES
+  (REPLICATE(CAST(N'' + NCHAR(35486) + N'x' AS nvarchar(max)), 50000), 'caf' + CHAR(233) + ' ' + CHAR(252) + ' ' + CHAR(163) + ' ' + CHAR(128));
+DELETE dbo.Notes WHERE Id = 17;
+INSERT dbo.NoteTags (Id, NoteId)
+SELECT TOP (10) n, n AS NoteId FROM (SELECT ROW_NUMBER() OVER (ORDER BY (SELECT 1)) n FROM sys.all_objects) t ORDER BY n;
 GO

@@ -180,8 +180,8 @@ async fn refresh_twice_replaces_database() {
 #[tokio::test]
 #[ignore]
 async fn refresh_rejects_unsupported_table() {
-    // geography: CLR type; xml: tiberius 0.13 bulk load sends it in a form the server rejects.
-    for ty in ["geography", "xml"] {
+    // geography: CLR type tiberius 0.13 can't read.
+    for ty in ["geography"] {
         exec(&source(), "SeedDb", &format!("IF OBJECT_ID('dbo.Odd') IS NOT NULL DROP TABLE dbo.Odd; CREATE TABLE dbo.Odd (Id int, V {ty})")).await;
         let r = refresh_with(&dest(), &["dbo.Customer", "dbo.Odd"]).await;
         exec(&source(), "SeedDb", "DROP TABLE dbo.Odd").await;
@@ -214,18 +214,46 @@ async fn refresh_copies_every_column_type_exactly() {
     assert_eq!(src.len(), 104);
     let diff: Vec<_> = src.iter().zip(&dst).filter(|(a, b)| a != b).collect();
     assert!(diff.is_empty() && src.len() == dst.len(), "changed values: {diff:#?}");
+    assert!(s.tables_row_by_row.is_empty(), "{s:?}");
+}
+
+/// One "Id hash" line per row: the SHA-256 of `expr`'s bytes, with NULL kept distinct.
+fn hash_lines(table: &str, expr: &str) -> String {
+    format!("SELECT CONCAT(Id, ' ', ISNULL(CONVERT(varchar(70), HASHBYTES('SHA2_256', {expr}), 1), 'NULL')) FROM {table} ORDER BY Id")
+}
+
+async fn same_on_both(sql: &str) {
+    let (src, dst) = (strings(&source(), "SeedDb", sql).await, strings(&dest(), "SeedLocal", sql).await);
+    assert!(!src.is_empty(), "{sql}");
+    let diff: Vec<_> = src.iter().zip(&dst).filter(|(a, b)| a != b).collect();
+    assert!(diff.is_empty() && src.len() == dst.len(), "{sql}: {} vs {} rows, changed: {diff:#?}", src.len(), dst.len());
 }
 
 #[tokio::test]
 #[ignore]
-async fn refresh_fails_loudly_on_value_over_64kb() {
-    match refresh_with(&dest(), &["dbo.BigText"]).await {
-        Err(AppError::RefreshFailed { step, table, message, .. }) => {
-            assert_eq!((step.as_str(), table.as_deref()), ("data", Some("dbo.BigText")));
-            assert!(message.starts_with("A value is larger than 64 KB, which can't be copied yet. "), "{message}");
-        }
-        other => panic!("{other:?}"),
+async fn refresh_falls_back_mid_stream_without_duplicates() {
+    let s = refresh_with(&dest(), &["dbo.Notes", "dbo.NoteTags"]).await.unwrap();
+    assert_eq!(s.tables_row_by_row, ["dbo.Notes"], "{s:?}");
+    assert_eq!(local("SELECT CAST(COUNT(*) AS bigint) FROM dbo.Notes").await, 5000);
+    assert_eq!(local("SELECT CAST(MAX(Id) AS bigint) FROM dbo.Notes").await, 5001);
+    assert_eq!(local("SELECT CAST(COUNT(*) AS bigint) FROM dbo.Notes WHERE Id = 17").await, 0);
+    assert_eq!(local("SELECT CAST(IDENT_CURRENT('dbo.Notes') AS bigint)").await, 5001);
+    // The seed really holds cp1252 bytes (euro is 0x80), so the Latin comparison proves a round trip.
+    assert_eq!(scalar(&source(), "SeedDb", "SELECT CAST(COUNT(*) AS bigint) FROM dbo.Notes WHERE CHARINDEX(CHAR(128), Latin) > 0").await, 8);
+    for col in ["Body", "Latin"] {
+        same_on_both(&hash_lines("dbo.Notes", &format!("CONVERT(varbinary(max), {col})"))).await;
     }
+    assert_eq!(local("SELECT CAST(COUNT(*) AS bigint) FROM dbo.NoteTags").await, 10);
+}
+
+#[tokio::test]
+#[ignore]
+async fn refresh_copies_xml_tables() {
+    let s = refresh_with(&dest(), &["dbo.Documents"]).await.unwrap();
+    assert_eq!(s.tables_row_by_row, ["dbo.Documents"], "{s:?}");
+    assert_eq!((s.tables_copied, s.rows_copied), (1, 4), "{s:?}");
+    same_on_both("SELECT CONCAT(Id, ' ', Title) FROM dbo.Documents ORDER BY Id").await;
+    same_on_both(&hash_lines("dbo.Documents", "CONVERT(varbinary(max), CAST(Body AS nvarchar(max)))")).await;
 }
 
 #[tokio::test]

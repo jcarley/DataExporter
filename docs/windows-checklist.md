@@ -34,4 +34,4 @@ No fixes planned, just look:
 - Connecting to the test server by IP address needs "Trust server certificate" ticked (certificate IP names aren't validated).
 - "Test connection" against an unreachable host can take a minute or two to fail (no connect timeout yet).
 - "Connection refused" to a local instance usually means TCP/IP is disabled (see the first Windows step).
-- Known copy limits (tiberius 0.13): tables with an `xml` column are refused before anything is dropped, and a `varchar(max)`, `nvarchar(max)` or `varbinary(max)` value over 64 KB stops the run at that table. Note which test tables hit either.
+- Large values (tiberius 0.13 bulk limits): tables with an `xml` column, or a `varchar(max)`, `nvarchar(max)` or `varbinary(max)` value over 64 KB, are copied row by row with INSERTs. Note which test tables take that path and how long they take.
