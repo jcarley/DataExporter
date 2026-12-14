@@ -25,6 +25,7 @@ Tick each item. Part 1 runs on the Mac with Docker; part 2 on the Windows laptop
 - [ ] Refresh from the real test database into local, with the destination using Windows authentication. Objects that can't be created (linked-server views/procs) are listed as skipped. Spot-check row counts of a few tables against test.
 - [ ] A refresh that includes a table with `xml` or large values lists it under "Copied row by row (large values)" in the summary.
 - [ ] **Show log file** opens Explorer on the log (`%USERPROFILE%\.dataexporter\logs\refresh-*.log`), and the log has no password in it.
+- [ ] **Logs** in the menu lists that run with the right date, time and outcome; **Copy** puts the log on the clipboard; **Open logs folder** opens Explorer in `%USERPROFILE%\.dataexporter\logs`.
 - [ ] Guard: set the destination to the test server. The refresh is refused.
 - [ ] Restart, unlock with the password; Start fresh; table selections are kept.
 

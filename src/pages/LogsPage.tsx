@@ -97,9 +97,9 @@ export default function LogsPage() {
           </Button>
         }
       />
-      {folderFailed && <p className="mt-3 text-sm text-danger">Couldn't open the logs folder.</p>}
+      {folderFailed && <p role="alert" className="mt-3 text-sm text-danger">Couldn't open the logs folder.</p>}
       {listError && (
-        <p className="mt-4 flex items-center gap-1.5 text-danger">
+        <p role="alert" className="mt-4 flex items-center gap-1.5 text-danger">
           <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
           {listError}
         </p>
@@ -132,14 +132,15 @@ export default function LogsPage() {
           <section aria-label="Log" className="flex min-w-0 flex-col rounded-xl border border-border bg-paper">
             <div className="flex items-center gap-3 border-b border-border px-4 py-2.5">
               <span className="flex-1 truncate font-mono text-sm text-ink">{selected}</span>
-              {copy === "copied" && <span className="text-sm text-success">Copied</span>}
-              {copy === "failed" && <span className="text-sm text-danger">Couldn't copy the log.</span>}
+              <span role="status" className={`text-sm ${copy === "failed" ? "text-danger" : "text-success"}`}>
+                {copy === "copied" ? "Copied" : copy === "failed" ? "Couldn't copy the log." : ""}
+              </span>
               <Button color="alternative" size="xs" disabled={text === null} onClick={() => void copyLog()}>
                 Copy
               </Button>
             </div>
             {readError ? (
-              <p className="p-4 text-danger">{readError}</p>
+              <p role="alert" className="p-4 text-danger">{readError}</p>
             ) : (
               <pre className="max-h-[calc(100vh-14rem)] overflow-auto whitespace-pre p-4 font-mono text-code text-ink">
                 {text ?? ""}

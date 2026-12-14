@@ -91,6 +91,25 @@ describe("LogsPage", () => {
     expect(await screen.findByText("list logs: denied")).toBeVisible();
   });
 
+  it("announces copy results and errors to screen readers", async () => {
+    render(<LogsPage />);
+    await screen.findByText("contents of refresh-2026-12-14-154210.log");
+    await userEvent.click(screen.getByRole("button", { name: "Copy" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("Copied");
+    vi.mocked(copyText).mockRejectedValueOnce(new Error("denied"));
+    await userEvent.click(screen.getByRole("button", { name: "Copy" }));
+    expect(await screen.findByRole("status")).toHaveTextContent("Couldn't copy the log.");
+    vi.mocked(openLogsFolder).mockRejectedValueOnce(new Error("no"));
+    await userEvent.click(screen.getByRole("button", { name: "Open logs folder" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't open the logs folder.");
+  });
+
+  it("announces a list error", async () => {
+    vi.mocked(listLogs).mockRejectedValue({ kind: "internal", message: "list logs: denied" });
+    render(<LogsPage />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("list logs: denied");
+  });
+
   it("formats the date from the file name", () => {
     expect(logDate("refresh-2026-12-14-154210.log")).toBe("14 Dec 2026, 15:42:10");
     expect(logDate("refresh-2026-12-14-154210-2.log")).toBe("14 Dec 2026, 15:42:10");
