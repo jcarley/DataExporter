@@ -1,6 +1,7 @@
 import { Button, Modal, ModalBody, ModalHeader } from "flowbite-react";
 import { openSqlpackageDownload } from "../../lib/exporterClient";
 import { useExporterStore } from "../../stores/exporterStore";
+import StartupError from "./StartupError";
 
 /** Blocking install prompt: no close button or backdrop dismiss while sqlpackage is missing. */
 export default function SqlpackageDialog() {
@@ -31,6 +32,7 @@ export default function SqlpackageDialog() {
             </button>
           </li>
         </ol>
+        <StartupError />
         <div className="flex justify-end">
           <Button onClick={() => void startup()}>Check again</Button>
         </div>

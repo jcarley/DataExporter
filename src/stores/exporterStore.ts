@@ -28,6 +28,7 @@ interface State {
   unticked: Set<string>;
   run: Run;
   needsPassword: boolean;
+  startupError?: AppError;
   startup(): Promise<void>;
   unlock(password: string): Promise<void>;
   startFresh(): Promise<void>;
@@ -54,8 +55,17 @@ export const useExporterStore = create<State>((set, get) => ({
   needsPassword: false,
 
   async startup() {
-    const [path, exists] = await Promise.all([client.checkSqlpackage(), client.connectionsExist()]);
-    set({ sqlpackage: path ? "found" : "missing", lock: exists ? "locked" : "none" });
+    set({ startupError: undefined });
+    try {
+      const [path, exists] = await Promise.all([client.checkSqlpackage(), client.connectionsExist()]);
+      // Lock is only decided once, so re-checking never re-locks an unlocked session.
+      set((s) => ({
+        sqlpackage: path ? "found" : "missing",
+        lock: s.lock === "unknown" ? (exists ? "locked" : "none") : s.lock,
+      }));
+    } catch (e) {
+      set({ startupError: toAppError(e) });
+    }
   },
 
   async unlock(password) {

@@ -39,7 +39,14 @@ it("startup locks when file exists", async () => {
   m.connectionsExist.mockResolvedValue(true);
   await useExporterStore.getState().startup();
   expect(useExporterStore.getState().lock).toBe("locked");
+});
+
+it("startup decides lock only once", async () => {
+  m.checkSqlpackage.mockResolvedValue("/sqlpackage");
   m.connectionsExist.mockResolvedValue(false);
+  await useExporterStore.getState().startup();
+  expect(useExporterStore.getState().lock).toBe("none");
+  m.connectionsExist.mockResolvedValue(true);
   await useExporterStore.getState().startup();
   expect(useExporterStore.getState().lock).toBe("none");
 });

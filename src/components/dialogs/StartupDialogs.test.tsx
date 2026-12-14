@@ -14,6 +14,7 @@ import * as client from "../../lib/exporterClient";
 import { useExporterStore } from "../../stores/exporterStore";
 import SqlpackageDialog from "./SqlpackageDialog";
 import UnlockDialog from "./UnlockDialog";
+import RefreshPage from "../../pages/RefreshPage";
 
 const m = vi.mocked(client);
 
@@ -56,5 +57,33 @@ describe("startup dialogs", () => {
     await waitFor(() => expect(useExporterStore.getState().lock).toBe("none"));
     expect(m.resetConnections).toHaveBeenCalledTimes(1);
     expect(screen.queryByText("Unlock saved connections")).toBeNull();
+  });
+
+  it("rejected startup shows the error and Try again recovers", async () => {
+    m.checkSqlpackage.mockRejectedValueOnce({ kind: "internal", message: "boom" });
+    m.connectionsExist.mockResolvedValue(false);
+    render(<RefreshPage />);
+    expect(await screen.findByText(/Couldn't check your setup\. boom/)).toBeVisible();
+    m.checkSqlpackage.mockResolvedValue("/usr/bin/sqlpackage");
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(screen.queryByText(/Couldn't check your setup/)).toBeNull());
+    expect(useExporterStore.getState().sqlpackage).toBe("found");
+  });
+
+  it("Check again shows the error in the dialog when the re-check rejects", async () => {
+    useExporterStore.setState({ sqlpackage: "missing", lock: "none" });
+    m.checkSqlpackage.mockRejectedValue({ kind: "internal", message: "boom" });
+    m.connectionsExist.mockResolvedValue(false);
+    render(<SqlpackageDialog />);
+    await userEvent.click(screen.getByRole("button", { name: "Check again" }));
+    expect(await screen.findByText(/Couldn't check your setup\. boom/)).toBeVisible();
+  });
+
+  it("startup after unlock leaves lock unlocked", async () => {
+    useExporterStore.setState({ sqlpackage: "found", lock: "unlocked" });
+    m.checkSqlpackage.mockResolvedValue("/usr/bin/sqlpackage");
+    m.connectionsExist.mockResolvedValue(true);
+    await useExporterStore.getState().startup();
+    expect(useExporterStore.getState().lock).toBe("unlocked");
   });
 });
