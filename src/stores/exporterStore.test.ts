@@ -11,11 +11,12 @@ vi.mock("../lib/exporterClient", () => ({
   listTables: vi.fn(),
   startRefresh: vi.fn(),
   onRefreshProgress: vi.fn(),
+  revealLog: vi.fn(),
 }));
 
 import * as client from "../lib/exporterClient";
 import type { Connection } from "../lib/exporterClient";
-import { useExporterStore } from "./exporterStore";
+import { applyEvent, useExporterStore } from "./exporterStore";
 
 const m = vi.mocked(client);
 const conn = (server: string): Connection => ({ server, database: "d", auth: "sql", trustServerCertificate: false });
@@ -118,7 +119,7 @@ const loaded = () => ({ tablesFor: useExporterStore.getState().source });
 
 it("refresh saves selections then asks for password", async () => {
   useExporterStore.setState({ tables: [table("A"), table("B")], unticked: new Set(["dbo.B"]), ...loaded() });
-  m.startRefresh.mockResolvedValue({ skipped: [], tablesCopied: 1, rowsCopied: 1, tablesSkipped: [] });
+  m.startRefresh.mockResolvedValue({ skipped: [], tablesCopied: 1, rowsCopied: 1, tablesSkipped: [], tablesRowByRow: [] });
   m.saveUnticked.mockResolvedValue();
   m.saveConnections.mockRejectedValue({ kind: "password_required" });
   await useExporterStore.getState().refresh();
@@ -150,7 +151,7 @@ it("refresh folds progress events into a small state and unlistens", async () =>
     emit({ kind: "tableStarted", table: "dbo.A", index: 1, total: 2, rowCount: 30000 });
     emit({ kind: "tableRows", table: "dbo.A", rows: 10000 });
     emit({ kind: "tableRows", table: "dbo.A", rows: 20000 });
-    return { skipped: [], tablesCopied: 0, rowsCopied: 0, tablesSkipped: [] };
+    return { skipped: [], tablesCopied: 0, rowsCopied: 0, tablesSkipped: [], tablesRowByRow: [] };
   });
   await useExporterStore.getState().refresh();
   const run = useExporterStore.getState().run;
@@ -159,4 +160,28 @@ it("refresh folds progress events into a small state and unlistens", async () =>
   expect(run.table).toEqual({ name: "dbo.A", index: 1, total: 2, rowCount: 30000, rows: 20000 });
   expect(Object.values(run).some(Array.isArray)).toBe(false);
   expect(unlisten).toHaveBeenCalled();
+});
+
+it("logFile event sets the log path, null included", () => {
+  expect(applyEvent({ status: "running" }, { kind: "logFile", path: "/l/a.log" }).log).toBe("/l/a.log");
+  expect(applyEvent({ status: "running" }, { kind: "logFile", path: null }).log).toBeNull();
+});
+
+it("an unknown event kind leaves the run unchanged", () => {
+  const run = { status: "running" as const };
+  expect(applyEvent(run, { kind: "future" } as unknown as client.RefreshEvent)).toBe(run);
+});
+
+it("the log survives a failed run", async () => {
+  useExporterStore.setState(loaded());
+  let emit: (e: client.RefreshEvent) => void = () => {};
+  m.onRefreshProgress.mockImplementation(async (cb) => ((emit = cb), () => {}));
+  m.startRefresh.mockImplementation(async () => {
+    emit({ kind: "logFile", path: "/l/a.log" });
+    throw { kind: "internal", message: "guard" };
+  });
+  await useExporterStore.getState().refresh();
+  const run = useExporterStore.getState().run;
+  expect(run.status).toBe("failed");
+  expect(run.log).toBe("/l/a.log");
 });

@@ -10,6 +10,8 @@ export interface Run {
   table?: { name: string; index: number; total: number; rowCount: number; rows: number };
   summary?: RunSummary;
   error?: AppError;
+  /** Undefined until the run's first event; null when the log file could not be created. */
+  log?: string | null;
 }
 
 /** Folds one progress event into the run, so progress state stays the same size however long the run. */
@@ -23,6 +25,10 @@ export function applyEvent(run: Run, e: RefreshEvent): Run {
       return { ...run, table: { name: e.table, index: e.index, total: e.total, rowCount: e.rowCount, rows: 0 } };
     case "tableRows":
       return run.table?.name === e.table ? { ...run, table: { ...run.table, rows: e.rows } } : run;
+    case "logFile":
+      return { ...run, log: e.path };
+    default:
+      return run;
   }
 }
 

@@ -1,6 +1,7 @@
+import { Button } from "flowbite-react";
 import { CircleAlert, CircleCheck, CircleDashed, Loader } from "lucide-react";
 import { useExporterStore } from "../stores/exporterStore";
-import type { Step } from "../lib/exporterClient";
+import { revealLog, type Step } from "../lib/exporterClient";
 
 const STEPS: { step: Step; label: string }[] = [
   { step: "extract", label: "Extract schema" },
@@ -13,7 +14,7 @@ const LABELS: Record<string, string> = { ...Object.fromEntries(STEPS.map((s) => 
 const n = (v: number) => v.toLocaleString("en-US");
 
 export default function RunPanel() {
-  const { status, step: current, schema, table, summary, error } = useExporterStore((s) => s.run);
+  const { status, step: current, schema, table, summary, error, log } = useExporterStore((s) => s.run);
   if (status === "idle") return null;
 
   // Cleanup follows the last shown step, so every shown step counts as done.
@@ -50,6 +51,20 @@ export default function RunPanel() {
           );
         })}
       </ol>
+      {log !== undefined && (
+        <div className="mt-3 flex items-center gap-3 text-sm text-muted">
+          {log === null ? (
+            "Log unavailable for this run."
+          ) : (
+            <>
+              <span className="font-mono text-ink">{log.split(/[\\/]/).pop()}</span>
+              <Button color="alternative" size="xs" onClick={() => void revealLog(log)}>
+                Show log file
+              </Button>
+            </>
+          )}
+        </div>
+      )}
       {status === "running" && table && current === "data" && (
         <p className="mt-3 text-sm text-muted">
           <span className="font-mono text-ink">{table.name}</span>{" "}
@@ -95,6 +110,19 @@ export default function RunPanel() {
               </p>
               <ul className="mt-2 space-y-1 font-mono">
                 {summary.tablesSkipped.map((t) => (
+                  <li key={t}>{t}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {summary.tablesRowByRow.length > 0 && (
+            <div className="rounded-lg bg-warning-soft p-3 text-warning">
+              <p className="flex items-center gap-1.5 font-semibold">
+                <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
+                Copied row by row (large values)
+              </p>
+              <ul className="mt-2 space-y-1 font-mono">
+                {summary.tablesRowByRow.map((t) => (
                   <li key={t}>{t}</li>
                 ))}
               </ul>

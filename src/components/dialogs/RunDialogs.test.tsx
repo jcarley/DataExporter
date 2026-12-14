@@ -57,7 +57,7 @@ describe("refresh run dialogs", () => {
   it("passes the check, confirms, and starts the refresh with ticked tables", async () => {
     m.checkDestination.mockResolvedValue();
     m.onRefreshProgress.mockResolvedValue(() => {});
-    m.startRefresh.mockResolvedValue({ skipped: [], tablesCopied: 1, rowsCopied: 1, tablesSkipped: [] });
+    m.startRefresh.mockResolvedValue({ skipped: [], tablesCopied: 1, rowsCopied: 1, tablesSkipped: [], tablesRowByRow: [] });
     m.saveUnticked.mockResolvedValue();
     m.saveConnections.mockResolvedValue();
     useExporterStore.setState({

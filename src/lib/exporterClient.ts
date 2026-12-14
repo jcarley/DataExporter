@@ -1,6 +1,6 @@
 // One typed function per Rust command; components and stores import this, never Tauri.
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { openUrl } from "@tauri-apps/plugin-opener";
+import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { call } from "./ipc";
 
 export type Auth = "sql" | "windows";
@@ -31,7 +31,8 @@ export type RefreshEvent =
   | { kind: "step"; step: Step }
   | { kind: "schemaProgress"; done: number; total: number }
   | { kind: "tableStarted"; table: string; index: number; total: number; rowCount: number }
-  | { kind: "tableRows"; table: string; rows: number };
+  | { kind: "tableRows"; table: string; rows: number }
+  | { kind: "logFile"; path: string | null };
 
 export interface SkippedObject {
   object: string;
@@ -43,6 +44,7 @@ export interface RunSummary {
   tablesCopied: number;
   rowsCopied: number;
   tablesSkipped: string[];
+  tablesRowByRow: string[];
 }
 
 export const checkSqlpackage = () => call<string | null>("check_sqlpackage");
@@ -69,3 +71,5 @@ export const onRefreshProgress = (cb: (e: RefreshEvent) => void): Promise<Unlist
 
 export const openSqlpackageDownload = () =>
   openUrl("https://learn.microsoft.com/sql/tools/sqlpackage/sqlpackage-download");
+
+export const revealLog = (path: string) => revealItemInDir(path);

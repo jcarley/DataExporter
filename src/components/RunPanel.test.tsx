@@ -1,7 +1,11 @@
 import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useExporterStore } from "../stores/exporterStore";
 import RunPanel from "./RunPanel";
+import { revealLog } from "../lib/exporterClient";
+
+vi.mock("../lib/exporterClient", () => ({ revealLog: vi.fn() }));
 
 const set = (run: ReturnType<typeof useExporterStore.getState>["run"]) => useExporterStore.setState({ run });
 beforeEach(() => set({ status: "idle" }));
@@ -33,6 +37,7 @@ describe("RunPanel", () => {
         tablesCopied: 61,
         rowsCopied: 2500,
         tablesSkipped: ["dbo.Broken"],
+        tablesRowByRow: [],
       },
     });
     render(<RunPanel />);
@@ -49,7 +54,7 @@ describe("RunPanel", () => {
     set({ status: "running", step: "schema", schema: { done: 1, total: 2 } });
     const { rerender } = render(<RunPanel />);
     expect(screen.queryByRole("status")).toBeNull();
-    set({ status: "done", summary: { skipped: [], tablesCopied: 1, rowsCopied: 1, tablesSkipped: [] } });
+    set({ status: "done", summary: { skipped: [], tablesCopied: 1, rowsCopied: 1, tablesSkipped: [], tablesRowByRow: [] } });
     rerender(<RunPanel />);
     expect(within(screen.getByRole("status")).getByText("Refresh complete")).toBeVisible();
     expect(within(screen.getByRole("status")).queryByText("Create objects")).toBeNull();
@@ -67,6 +72,7 @@ describe("RunPanel", () => {
         tablesCopied: 0,
         rowsCopied: 0,
         tablesSkipped: [],
+        tablesRowByRow: [],
       },
     });
     render(<RunPanel />);
@@ -77,7 +83,7 @@ describe("RunPanel", () => {
   });
 
   it("done with a save error shows the settings warning", () => {
-    set({ status: "done", summary: { skipped: [], tablesCopied: 1, rowsCopied: 1, tablesSkipped: [] }, error: { kind: "internal", message: "disk full" } });
+    set({ status: "done", summary: { skipped: [], tablesCopied: 1, rowsCopied: 1, tablesSkipped: [], tablesRowByRow: [] }, error: { kind: "internal", message: "disk full" } });
     render(<RunPanel />);
     expect(screen.getByText("Your settings couldn't be saved: disk full")).toBeVisible();
   });
@@ -112,5 +118,57 @@ describe("RunPanel", () => {
     expect(items[2]).toHaveTextContent("Failed");
     expect(items[3]).toHaveTextContent("Waiting");
     expect(screen.queryByText("In progress")).toBeNull();
+  });
+
+  const summary = { skipped: [], tablesCopied: 1, rowsCopied: 1, tablesSkipped: [], tablesRowByRow: [] };
+  const failure = { kind: "refresh_failed" as const, step: "data" as const, table: null, message: "x", output: null };
+
+  it.each([
+    ["running", { status: "running" as const }],
+    ["done", { status: "done" as const, summary }],
+    ["failed", { status: "failed" as const, error: failure }],
+  ])("shows the log file name and reveals it while %s", async (_n, run) => {
+    set({ ...run, log: "C:\\Users\\me\\logs\\run-1.log" });
+    render(<RunPanel />);
+    expect(screen.getByText("run-1.log")).toHaveClass("font-mono");
+    await userEvent.click(screen.getByRole("button", { name: "Show log file" }));
+    expect(revealLog).toHaveBeenCalledWith("C:\\Users\\me\\logs\\run-1.log");
+  });
+
+  it("handles forward slashes in the log path", () => {
+    set({ status: "running", log: "/home/me/logs/run-2.log" });
+    render(<RunPanel />);
+    expect(screen.getByText("run-2.log")).toBeVisible();
+  });
+
+  it.each([
+    ["running", { status: "running" as const }],
+    ["done", { status: "done" as const, summary }],
+    ["failed", { status: "failed" as const, error: failure }],
+  ])("says the log is unavailable while %s", (_n, run) => {
+    set({ ...run, log: null });
+    render(<RunPanel />);
+    expect(screen.getByText("Log unavailable for this run.")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Show log file" })).toBeNull();
+  });
+
+  it("shows nothing about the log before the event arrives", () => {
+    set({ status: "running" });
+    render(<RunPanel />);
+    expect(screen.queryByText("Log unavailable for this run.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Show log file" })).toBeNull();
+  });
+
+  it("lists tables copied row by row", () => {
+    set({ status: "done", summary: { ...summary, tablesRowByRow: ["dbo.Notes"] } });
+    render(<RunPanel />);
+    expect(screen.getByText("Copied row by row (large values)")).toBeVisible();
+    expect(screen.getByText("dbo.Notes")).toBeVisible();
+  });
+
+  it("shows the latest row count even when it goes backwards", () => {
+    set({ status: "running", step: "data", table: { name: "dbo.Notes", index: 1, total: 1, rowCount: 100, rows: 5 } });
+    render(<RunPanel />);
+    expect(screen.getByText("5 / 100 rows")).toBeVisible();
   });
 });
