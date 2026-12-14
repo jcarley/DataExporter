@@ -1,4 +1,5 @@
 import { Button } from "flowbite-react";
+import { useState } from "react";
 import { CircleAlert, CircleCheck, CircleDashed, Loader } from "lucide-react";
 import { useExporterStore } from "../stores/exporterStore";
 import { revealLog, type Step } from "../lib/exporterClient";
@@ -15,7 +16,17 @@ const n = (v: number) => v.toLocaleString("en-US");
 
 export default function RunPanel() {
   const { status, step: current, schema, table, summary, error, log } = useExporterStore((s) => s.run);
+  const [revealFailed, setRevealFailed] = useState(false);
   if (status === "idle") return null;
+
+  const reveal = async (path: string) => {
+    setRevealFailed(false);
+    try {
+      await revealLog(path);
+    } catch {
+      setRevealFailed(true);
+    }
+  };
 
   // Cleanup follows the last shown step, so every shown step counts as done.
   const currentIdx = current === "cleanup" ? STEPS.length : STEPS.findIndex((s) => s.step === current);
@@ -58,9 +69,10 @@ export default function RunPanel() {
           ) : (
             <>
               <span className="font-mono text-ink">{log.split(/[\\/]/).pop()}</span>
-              <Button color="alternative" size="xs" onClick={() => void revealLog(log)}>
+              <Button color="alternative" size="xs" onClick={() => void reveal(log)}>
                 Show log file
               </Button>
+              {revealFailed && <span className="text-danger">Couldn't open the log folder.</span>}
             </>
           )}
         </div>

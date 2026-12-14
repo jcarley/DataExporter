@@ -135,6 +135,18 @@ describe("RunPanel", () => {
     expect(revealLog).toHaveBeenCalledWith("C:\\Users\\me\\logs\\run-1.log");
   });
 
+  it("says so when the log folder can't be opened, and clears it on a later success", async () => {
+    vi.mocked(revealLog).mockRejectedValueOnce(new Error("no opener"));
+    set({ status: "failed", error: failure, log: "/home/me/logs/run-3.log" });
+    render(<RunPanel />);
+    const button = screen.getByRole("button", { name: "Show log file" });
+    await userEvent.click(button);
+    expect(await screen.findByText("Couldn't open the log folder.")).toBeVisible();
+    vi.mocked(revealLog).mockResolvedValueOnce(undefined);
+    await userEvent.click(button);
+    expect(screen.queryByText("Couldn't open the log folder.")).toBeNull();
+  });
+
   it("handles forward slashes in the log path", () => {
     set({ status: "running", log: "/home/me/logs/run-2.log" });
     render(<RunPanel />);
