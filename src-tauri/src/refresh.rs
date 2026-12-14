@@ -12,7 +12,7 @@ use serde::Serialize;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Instant;
-use tiberius::{Query, SqlBulkCopyOption, TokenRow};
+use tiberius::{ColumnData, Query, SqlBulkCopyOption, TokenRow};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -419,12 +419,17 @@ async fn insert_table(src: &mut Client, dst: &mut Client, t: &Table, emit: &impl
     let per = rows_per_insert(cols.len());
     let mut rows = src.simple_query(format!("SELECT {} FROM {q}", select.join(", "))).await?.into_row_stream();
     let mut buf = Vec::with_capacity(per);
+    let mut bytes = 0usize;
     let mut n = 0u64;
     loop {
         let row = rows.try_next().await?;
         let done = row.is_none();
-        buf.extend(row);
-        if buf.len() == per || (done && !buf.is_empty()) {
+        if let Some(r) = row {
+            bytes += r.cells().map(|(_, v)| value_size(v)).sum::<usize>();
+            buf.push(r);
+        }
+        if !buf.is_empty() && (done || should_flush(buf.len(), bytes, per)) {
+            bytes = 0;
             let values: Vec<String> = (0..buf.len())
                 .map(|r| format!("({})", (1..=cols.len()).map(|c| format!("@P{}", r * cols.len() + c)).collect::<Vec<_>>().join(", ")))
                 .collect();
@@ -453,8 +458,28 @@ async fn insert_table(src: &mut Client, dst: &mut Client, t: &Table, emit: &impl
 }
 
 /// Rows per INSERT: under SQL Server's 2,100 parameters and 1,000 rows per VALUES list.
+// shortcut: a sparse wide table with more than 2,100 copyable columns exceeds the parameter limit even at one row
+// and fails loudly; split each row across statements if such a table shows up.
 fn rows_per_insert(columns: usize) -> usize {
     (2000 / columns.max(1)).clamp(1, 1000)
+}
+
+/// Buffered parameter bytes that end an INSERT early, so 1,000 rows of large values can't build a huge request.
+const INSERT_BYTES: usize = 8 << 20;
+
+/// Bytes a value adds to an INSERT: exact for text and binary (UTF-8 length; sent as UTF-16, so up to 2x), a small estimate otherwise.
+fn value_size(v: &ColumnData) -> usize {
+    match v {
+        ColumnData::String(Some(s)) => s.len(),
+        ColumnData::Binary(Some(b)) => b.len(),
+        ColumnData::Xml(Some(x)) => AsRef::<str>::as_ref(x.as_ref()).len(),
+        _ => 16,
+    }
+}
+
+/// Send the buffered rows once the row cap or the byte cap is reached; a single row over the byte cap goes alone.
+fn should_flush(rows: usize, bytes: usize, per: usize) -> bool {
+    rows >= per || bytes >= INSERT_BYTES
 }
 
 /// Sets each destination sequence so its next value follows the source's last used one.
@@ -505,12 +530,33 @@ mod tests {
     }
 
     #[test]
-    fn rows_per_insert_stays_under_server_limits() {
+    fn rows_per_insert_stays_under_server_limits_up_to_2100_columns() {
         assert_eq!(rows_per_insert(1), 1000);
         assert_eq!(rows_per_insert(2), 1000);
         assert_eq!(rows_per_insert(3), 666);
         assert_eq!(rows_per_insert(2000), 1);
-        assert_eq!(rows_per_insert(2500), 1);
+        // One row of 2,100 parameters is the most a statement can carry; wider tables fail (see the shortcut note).
+        assert_eq!(rows_per_insert(2100), 1);
+    }
+
+    #[test]
+    fn value_size_counts_large_values_and_estimates_the_rest() {
+        use std::borrow::Cow;
+        assert_eq!(value_size(&ColumnData::String(Some(Cow::Owned("x".repeat(300_000))))), 300_000);
+        assert_eq!(value_size(&ColumnData::Binary(Some(Cow::Owned(vec![0; 70_000])))), 70_000);
+        assert_eq!(value_size(&ColumnData::Xml(Some(Cow::Owned(tiberius::xml::XmlData::new("<a/>"))))), 4);
+        assert_eq!(value_size(&ColumnData::I32(Some(7))), 16);
+        assert_eq!(value_size(&ColumnData::String(None)), 16);
+    }
+
+    #[test]
+    fn insert_flushes_on_row_cap_or_byte_cap() {
+        assert!(!should_flush(999, 1_000, 1000));
+        assert!(should_flush(1000, 1_000, 1000));
+        assert!(!should_flush(10, INSERT_BYTES - 1, 1000));
+        assert!(should_flush(10, INSERT_BYTES, 1000));
+        // A single row over the byte cap is still sent, alone.
+        assert!(should_flush(1, 50 << 20, 1000));
     }
 
     #[test]
