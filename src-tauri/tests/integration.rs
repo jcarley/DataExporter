@@ -2,6 +2,7 @@
 use dataexporter_lib::refresh::{self, RunSummary};
 use dataexporter_lib::{db, sqlpackage};
 use dataexporter_lib::error::AppError;
+use dataexporter_lib::runlog::RunLog;
 use dataexporter_lib::model::{Auth, Connection};
 
 fn env(name: &str) -> String {
@@ -75,14 +76,24 @@ async fn windows_auth_is_rejected_off_windows() {
 
 const SELECTED: [&str; 3] = ["dbo.Customer", "dbo.Order Lines", "dbo.Invoice"];
 
-async fn refresh_with(dest: &Connection, tables: &[&str]) -> Result<RunSummary, AppError> {
+/// The run's result and the text of its log.
+async fn refresh_from(src: &Connection, dest: &Connection, tables: &[&str]) -> (Result<RunSummary, AppError>, String) {
     let exe = sqlpackage::locate().expect("sqlpackage not found on PATH; see the sqlpackage note in docker/README.md");
     let tables: Vec<String> = tables.iter().map(|t| t.to_string()).collect();
-    refresh::run(&exe, &source(), dest, &tables, "", |_| {}).await
+    let dir = tempfile::tempdir().unwrap();
+    let secrets = [src.password.clone(), dest.password.clone()].into_iter().flatten().collect();
+    let mut log = RunLog::create(dir.path(), secrets);
+    let r = refresh::run(&exe, src, dest, &tables, "", |_| {}, &mut log).await;
+    let text = std::fs::read_to_string(log.path().expect("log enabled")).unwrap();
+    (r, text)
+}
+
+async fn refresh_with(dest: &Connection, tables: &[&str]) -> (Result<RunSummary, AppError>, String) {
+    refresh_from(&source(), dest, tables).await
 }
 
 async fn refresh_seed() -> RunSummary {
-    refresh_with(&dest(), &SELECTED).await.unwrap()
+    refresh_with(&dest(), &SELECTED).await.0.unwrap()
 }
 
 async fn exec(c: &Connection, db: &str, sql: &str) {
@@ -183,7 +194,7 @@ async fn refresh_rejects_unsupported_table() {
     // geography: CLR type tiberius 0.13 can't read.
     for ty in ["geography"] {
         exec(&source(), "SeedDb", &format!("IF OBJECT_ID('dbo.Odd') IS NOT NULL DROP TABLE dbo.Odd; CREATE TABLE dbo.Odd (Id int, V {ty})")).await;
-        let r = refresh_with(&dest(), &["dbo.Customer", "dbo.Odd"]).await;
+        let r = refresh_with(&dest(), &["dbo.Customer", "dbo.Odd"]).await.0;
         exec(&source(), "SeedDb", "DROP TABLE dbo.Odd").await;
         match r {
             Err(AppError::RefreshFailed { step, table, message, .. }) => {
@@ -218,7 +229,7 @@ async fn assert_every_column_exact(table: &str, columns: usize) {
 #[tokio::test]
 #[ignore]
 async fn refresh_copies_every_column_type_exactly() {
-    let s = refresh_with(&dest(), &["dbo.AllTypes"]).await.unwrap();
+    let s = refresh_with(&dest(), &["dbo.AllTypes"]).await.0.unwrap();
     assert_eq!((s.tables_copied, s.rows_copied), (1, 4), "{s:?}");
     assert!(s.tables_row_by_row.is_empty(), "{s:?}");
     assert_every_column_exact("dbo.AllTypes", 26).await;
@@ -227,7 +238,7 @@ async fn refresh_copies_every_column_type_exactly() {
 #[tokio::test]
 #[ignore]
 async fn refresh_copies_every_column_type_exactly_row_by_row() {
-    let s = refresh_with(&dest(), &["dbo.AllTypesXml"]).await.unwrap();
+    let s = refresh_with(&dest(), &["dbo.AllTypesXml"]).await.0.unwrap();
     assert_eq!((s.tables_copied, s.rows_copied), (1, 4), "{s:?}");
     assert_eq!(s.tables_row_by_row, ["dbo.AllTypesXml"], "{s:?}");
     assert_every_column_exact("dbo.AllTypesXml", 27).await;
@@ -248,8 +259,10 @@ async fn same_on_both(sql: &str) {
 #[tokio::test]
 #[ignore]
 async fn refresh_falls_back_mid_stream_without_duplicates() {
-    let s = refresh_with(&dest(), &["dbo.Notes", "dbo.NoteTags"]).await.unwrap();
+    let (r, log) = refresh_with(&dest(), &["dbo.Notes", "dbo.NoteTags"]).await;
+    let s = r.unwrap();
     assert_eq!(s.tables_row_by_row, ["dbo.Notes"], "{s:?}");
+    assert!(log.contains("dbo.Notes: 5000 rows via bulk → insert (value over 64 KB: ") && log.contains("exceed column limit"), "{log}");
     assert_eq!(local("SELECT CAST(COUNT(*) AS bigint) FROM dbo.Notes").await, 5000);
     assert_eq!(local("SELECT CAST(MAX(Id) AS bigint) FROM dbo.Notes").await, 5001);
     assert_eq!(local("SELECT CAST(COUNT(*) AS bigint) FROM dbo.Notes WHERE Id = 17").await, 0);
@@ -265,7 +278,9 @@ async fn refresh_falls_back_mid_stream_without_duplicates() {
 #[tokio::test]
 #[ignore]
 async fn refresh_copies_xml_tables() {
-    let s = refresh_with(&dest(), &["dbo.Documents"]).await.unwrap();
+    let (r, log) = refresh_with(&dest(), &["dbo.Documents"]).await;
+    let s = r.unwrap();
+    assert!(log.contains("dbo.Documents: 4 rows via insert (xml column)"), "{log}");
     assert_eq!(s.tables_row_by_row, ["dbo.Documents"], "{s:?}");
     assert_eq!((s.tables_copied, s.rows_copied), (1, 4), "{s:?}");
     same_on_both("SELECT CONCAT(Id, ' ', Title) FROM dbo.Documents ORDER BY Id").await;
@@ -286,10 +301,9 @@ async fn refresh_keeps_source_collation_and_uses_simple_recovery() {
 #[tokio::test]
 #[ignore]
 async fn source_failure_before_extract_is_labelled_extract() {
-    let exe = sqlpackage::locate().unwrap();
     let mut src = source();
     src.password = Some("Wrong#Pass9".into());
-    match refresh::run(&exe, &src, &dest(), &["dbo.Customer".into()], "", |_| {}).await {
+    match refresh_from(&src, &dest(), &["dbo.Customer"]).await.0 {
         Err(AppError::RefreshFailed { step, table: None, message, .. }) => {
             assert_eq!(step, "extract");
             assert!(!message.contains("Wrong#Pass9"), "{message}");
@@ -300,8 +314,30 @@ async fn source_failure_before_extract_is_labelled_extract() {
 
 #[tokio::test]
 #[ignore]
+async fn successful_run_writes_log() {
+    let (r, log) = refresh_with(&dest(), &["dbo.Customer"]).await;
+    r.unwrap();
+    for want in ["Microsoft SQL Server", "Step { step: Extract }", "Step { step: Data }", "Step { step: Cleanup }", "dbo.Customer", "1000 rows via bulk", "Run succeeded"] {
+        assert!(log.contains(want), "missing {want:?}:\n{log}");
+    }
+    assert!(!log.contains(&env("DX_PASSWORD")), "{log}");
+}
+
+#[tokio::test]
+#[ignore]
+async fn failed_run_writes_log_without_password() {
+    let mut src = source();
+    src.password = Some("Wrong#Pass9".into());
+    let (r, log) = refresh_from(&src, &dest(), &["dbo.Customer"]).await;
+    let e = r.unwrap_err();
+    assert!(log.contains("Run failed") && log.contains(&e.to_string()), "{log}");
+    assert!(!log.contains("Wrong#Pass9") && !log.contains(&env("DX_PASSWORD")), "{log}");
+}
+
+#[tokio::test]
+#[ignore]
 async fn refresh_rejects_unknown_table() {
-    match refresh_with(&dest(), &["dbo.NoSuchTable"]).await {
+    match refresh_with(&dest(), &["dbo.NoSuchTable"]).await.0 {
         Err(AppError::RefreshFailed { step, table, .. }) => assert_eq!((step.as_str(), table.as_deref()), ("data", Some("dbo.NoSuchTable"))),
         other => panic!("{other:?}"),
     }
@@ -310,7 +346,9 @@ async fn refresh_rejects_unknown_table() {
 #[tokio::test]
 #[ignore]
 async fn refresh_refuses_source_as_dest() {
-    assert_eq!(refresh_with(&source(), &SELECTED).await, Err(AppError::DestinationIsSource));
+    let (r, log) = refresh_with(&source(), &SELECTED).await;
+    assert_eq!(r, Err(AppError::DestinationIsSource));
+    assert!(log.contains("Run failed") && log.contains("the destination is the same as the source"), "{log}");
     assert_eq!(scalar(&source(), "master", "SELECT CAST(COUNT(*) AS bigint) FROM sys.databases WHERE name = 'SeedDb'").await, 1);
 }
 

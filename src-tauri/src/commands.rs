@@ -3,6 +3,7 @@
 use crate::error::AppError;
 use crate::model::{Connection, Connections, TableInfo};
 use crate::refresh::{self, RunSummary};
+use crate::runlog::RunLog;
 use crate::{db, guard, settings, sqlpackage};
 use age::secrecy::{ExposeSecret, SecretString};
 use std::path::PathBuf;
@@ -24,6 +25,10 @@ fn settings_dir(app: &AppHandle) -> Result<PathBuf, AppError> {
         .home_dir()
         .map(|h| h.join(".dataexporter"))
         .map_err(|e| AppError::Internal { message: format!("find home folder: {e}") })
+}
+
+fn log_dir(app: &AppHandle) -> Result<PathBuf, AppError> {
+    Ok(settings_dir(app)?.join("logs"))
 }
 
 fn lock(session: &Session) -> std::sync::MutexGuard<'_, Option<SecretString>> {
@@ -121,9 +126,11 @@ pub async fn start_refresh(
     tables: Vec<String>,
 ) -> Result<RunSummary, AppError> {
     let exe = sqlpackage::locate().ok_or(AppError::SqlpackageMissing)?;
+    let secrets = [sqlpackage::secrets(&source), sqlpackage::secrets(&destination)].concat();
+    let mut log = log_dir(&app).map(|d| RunLog::create(&d, secrets)).unwrap_or_else(|_| RunLog::disabled());
     refresh::run(&exe, &source, &destination, &tables, &machine_name(), |event| {
         let _ = app.emit("refresh-progress", event);
-    })
+    }, &mut log)
     .await
 }
 

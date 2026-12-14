@@ -5,10 +5,13 @@ use crate::error::AppError;
 use crate::guard::check_destination;
 use crate::model::{Connection, quote_ident};
 use crate::script::{self, Batch};
+use crate::runlog::RunLog;
 use crate::sqlpackage;
 use futures_util::TryStreamExt;
 use serde::Serialize;
 use std::path::Path;
+use std::sync::Mutex;
+use std::time::Instant;
 use tiberius::{Query, SqlBulkCopyOption, TokenRow};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -31,6 +34,8 @@ pub enum RefreshEvent {
     TableStarted { table: String, index: usize, total: usize, row_count: i64 },
     /// Emitted at most every 10,000 rows and at table end.
     TableRows { table: String, rows: u64 },
+    /// First event of every run; `path` is `None` when the log couldn't be written.
+    LogFile { path: Option<String> },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -58,6 +63,79 @@ pub async fn run(
     tables: &[String],
     machine_name: &str,
     emit: impl Fn(RefreshEvent) + Send + Sync,
+    log: &mut RunLog,
+) -> Result<RunSummary, AppError> {
+    emit(RefreshEvent::LogFile { path: log.path().map(|p| p.display().to_string()) });
+    log.line(&format!("DataExporter {} on {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS));
+    log.line(&format!("sqlpackage: {} (version {})", exe.display(), sqlpackage::version(exe).await));
+    for (role, c) in [("source", source), ("destination", dest)] {
+        log.line(&format!(
+            "{role}: server={} database={} auth={:?} user={} trust_server_certificate={}",
+            c.server, c.database, c.auth, c.username.as_deref().unwrap_or("-"), c.trust_server_certificate
+        ));
+    }
+    log.line(&format!("selected tables ({}): {}", tables.len(), tables.join(", ")));
+
+    let started = Instant::now();
+    let log = Mutex::new(log);
+    let say = |text: &str| log.lock().unwrap_or_else(|p| p.into_inner()).line(text);
+    let current = Mutex::new(None::<(Step, Instant)>);
+    let end_step = || {
+        if let Some((step, t)) = current.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            say(&format!("{step:?} finished in {:.1?}", t.elapsed()));
+        }
+    };
+    // Every event goes to the log too, so the log and the UI agree.
+    let emit = |e: RefreshEvent| {
+        if let RefreshEvent::Step { step } = e {
+            end_step();
+            *current.lock().unwrap_or_else(|p| p.into_inner()) = Some((step, Instant::now()));
+        }
+        say(&format!("{e:?}"));
+        emit(e);
+    };
+    let result = run_inner(exe, source, dest, tables, machine_name, &emit, &say).await;
+    end_step();
+
+    let log = log.into_inner().unwrap_or_else(|p| p.into_inner());
+    match &result {
+        Ok(s) => {
+            log.line(&format!(
+                "Run succeeded in {:.1?}: {} tables, {} rows copied; {} objects skipped; {} tables skipped; {} tables copied row by row",
+                started.elapsed(), s.tables_copied, s.rows_copied, s.skipped.len(), s.tables_skipped.len(), s.tables_row_by_row.len()
+            ));
+            for o in &s.skipped {
+                log.line(&format!("skipped object: {}", o.object));
+            }
+            for t in &s.tables_skipped {
+                log.line(&format!("skipped table (not created by the schema step): {t}"));
+            }
+            for t in &s.tables_row_by_row {
+                log.line(&format!("copied row by row: {t}"));
+            }
+        }
+        Err(e) => {
+            log.line(&format!("Run failed after {:.1?}: {e}", started.elapsed()));
+            if let AppError::RefreshFailed { step, table, output, .. } = e {
+                log.line(&format!("failed step: {step}; table: {}", table.as_deref().unwrap_or("-")));
+                if let Some(o) = output {
+                    log.block("sqlpackage output", o);
+                }
+            }
+        }
+    }
+    result
+}
+
+/// `run`'s work; split out so every early return reaches `run`'s failure log.
+async fn run_inner(
+    exe: &Path,
+    source: &Connection,
+    dest: &Connection,
+    tables: &[String],
+    machine_name: &str,
+    emit: &(impl Fn(RefreshEvent) + Sync),
+    say: &(impl Fn(&str) + Sync),
 ) -> Result<RunSummary, AppError> {
     check_destination(source, dest, machine_name)?;
     // Removed on drop, so every early return below cleans up too.
@@ -67,20 +145,33 @@ pub async fn run(
 
     // Checked before anything is dropped, so an unsupported or unknown selection leaves the destination untouched.
     let mut src = db::connect(source, &source.database).await.map_err(|e| fail("extract", None, e))?;
+    say(&format!("source server: {}", server_info(&mut src).await));
+    match db::connect(dest, "master").await {
+        Ok(mut c) => say(&format!("destination server: {}", server_info(&mut c).await)),
+        Err(e) => say(&format!("destination server: not reachable yet: {e}")),
+    }
     let selected = resolve_tables(&mut src, tables).await?;
+    for t in &selected {
+        say(&format!("source table {}: {} rows{}", t.key, t.row_count, if t.has_xml { ", has an xml column" } else { "" }));
+    }
     let collation = source_collation(&mut src).await?;
+    say(&format!("source collation: {collation}"));
 
     emit(RefreshEvent::Step { step: Step::Extract });
-    sqlpackage::extract(exe, source, &dacpac).await?;
+    let out = sqlpackage::extract(exe, source, &dacpac).await?;
+    say(&format!("sqlpackage extract output:\n{out}"));
 
     emit(RefreshEvent::Step { step: Step::Drop });
     recreate_database(dest, &collation).await?;
 
     emit(RefreshEvent::Step { step: Step::Schema });
-    sqlpackage::script(exe, &dacpac, dest, &deploy).await?;
+    let out = sqlpackage::script(exe, &dacpac, dest, &deploy).await?;
+    say(&format!("sqlpackage script output:\n{out}"));
     let text = tokio::fs::read_to_string(&deploy).await.map_err(|e| fail("schema", None, e))?;
     let mut dst = db::connect(dest, &dest.database).await.map_err(|e| fail("schema", None, e))?;
-    let mut summary = RunSummary { skipped: run_script(&mut dst, &script::split(&text), &emit).await, ..Default::default() };
+    let batches = script::split(&text);
+    say(&format!("schema script: {} batches", batches.len()));
+    let mut summary = RunSummary { skipped: run_script(&mut dst, &batches, emit, say).await, ..Default::default() };
     // After the script, which copies test's recovery model: a local copy needs no log backups,
     // and SIMPLE keeps the bulk copy from growing the log.
     let q = quote_ident(&dest.database);
@@ -90,29 +181,33 @@ pub async fn run(
     let total = selected.len();
     for (i, t) in selected.iter().enumerate() {
         if !exists(&mut dst, &t.quoted, "U").await.map_err(|e| fail("data", Some(&t.key), e))? {
+            say(&format!("{}: not in the destination after the schema step; skipped", t.key));
             summary.tables_skipped.push(t.key.clone());
             continue;
         }
         emit(RefreshEvent::TableStarted { table: t.key.clone(), index: i + 1, total, row_count: t.row_count });
+        let started = Instant::now();
         let f = |e: &dyn std::fmt::Display| fail("data", Some(&t.key), e);
-        let rows = if t.has_xml {
+        let (rows, path) = if t.has_xml {
             summary.tables_row_by_row.push(t.key.clone());
-            insert_table(&mut src, &mut dst, t, &emit).await.map_err(|e| f(&e))?
+            (insert_table(&mut src, &mut dst, t, emit).await.map_err(|e| f(&e))?, "insert (xml column)".to_string())
         } else {
-            match copy_table(&mut src, &mut dst, t, &emit).await {
-                Ok(n) => n,
+            match copy_table(&mut src, &mut dst, t, emit).await {
+                Ok(n) => (n, "bulk".to_string()),
                 Err(e) if is_too_large(&e) => {
+                    say(&format!("{}: bulk copy hit a value over 64 KB ({e}); starting again with inserts", t.key));
                     // The source stream and the bulk load are mid-flight: start again on fresh connections.
                     src = db::connect(source, &source.database).await.map_err(|e| f(&e))?;
                     dst = db::connect(dest, &dest.database).await.map_err(|e| f(&e))?;
                     // Not TRUNCATE: it fails on a table a foreign key references, even with constraints disabled.
                     dst.simple_query(format!("DELETE FROM {}", t.quoted)).await.map_err(|e| f(&e))?.into_results().await.map_err(|e| f(&e))?;
                     summary.tables_row_by_row.push(t.key.clone());
-                    insert_table(&mut src, &mut dst, t, &emit).await.map_err(|e| f(&e))?
+                    (insert_table(&mut src, &mut dst, t, emit).await.map_err(|e| f(&e))?, format!("bulk → insert (value over 64 KB: {e})"))
                 }
                 Err(e) => return Err(f(&e)),
             }
         };
+        say(&format!("{}: {rows} rows via {path} in {:.1?}", t.key, started.elapsed()));
         summary.tables_copied += 1;
         summary.rows_copied += rows;
     }
@@ -123,6 +218,19 @@ pub async fn run(
     emit(RefreshEvent::Step { step: Step::Cleanup });
     tmp.close().map_err(|e| fail("cleanup", None, e))?;
     Ok(summary)
+}
+
+/// `@@VERSION` and edition, or why they couldn't be read; for the run log.
+async fn server_info(c: &mut Client) -> String {
+    let row = match c.simple_query("SELECT @@VERSION, CAST(SERVERPROPERTY('Edition') AS nvarchar(128))").await {
+        Ok(s) => s.into_row().await,
+        Err(e) => Err(e),
+    };
+    match row {
+        Ok(Some(r)) => format!("{} (edition: {})", r.get::<&str, _>(0).unwrap_or_default(), r.get::<&str, _>(1).unwrap_or_default()),
+        Ok(None) => "no answer".into(),
+        Err(e) => format!("could not read: {e}"),
+    }
 }
 
 /// tiberius 0.13 bulk load can't send a (max) value over 65,535 bytes; such tables fall back to inserts.
@@ -201,7 +309,7 @@ async fn recreate_database(dest: &Connection, collation: &str) -> Result<(), App
 }
 
 /// Runs each batch, recording failures instead of stopping: linked-server objects can't be created locally.
-async fn run_script(dst: &mut Client, batches: &[Batch], emit: &impl Fn(RefreshEvent)) -> Vec<SkippedObject> {
+async fn run_script(dst: &mut Client, batches: &[Batch], emit: &impl Fn(RefreshEvent), say: &impl Fn(&str)) -> Vec<SkippedObject> {
     let mut skipped = Vec::new();
     let total = batches.len();
     for (i, b) in batches.iter().enumerate() {
@@ -212,6 +320,7 @@ async fn run_script(dst: &mut Client, batches: &[Batch], emit: &impl Fn(RefreshE
             };
             if let Err(e) = res {
                 let object = b.object.clone().unwrap_or_else(|| b.sql.chars().take(80).collect());
+                say(&format!("skipped batch {} of {total}: {object}\nerror: {e}\nsql (first 500 chars):\n{}", i + 1, b.sql.chars().take(500).collect::<String>()));
                 skipped.push(SkippedObject { object, error: e.to_string() });
             }
         }

@@ -29,6 +29,7 @@ tiberius = { version = "0.13", default-features = false, features = ["tds73", "w
 tokio-util = { version = "0.7", features = ["compat"] }
 futures-util = "0.3"
 tempfile = "3"
+time = { version = "0.3", features = ["formatting", "local-offset", "macros"] }
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration

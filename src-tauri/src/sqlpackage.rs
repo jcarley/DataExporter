@@ -41,11 +41,12 @@ pub fn scrub(output: &str, secrets: &[&str]) -> String {
 }
 
 /// Escaped ADO form first (it is longer), then the raw password.
-fn secrets(c: &Connection) -> Vec<String> {
+pub(crate) fn secrets(c: &Connection) -> Vec<String> {
     c.password.iter().filter(|p| !p.is_empty()).flat_map(|p| [ado_value(p), p.clone()]).collect()
 }
 
-async fn run(exe: &Path, args: Vec<String>, step: &str, fail_msg: &str, secrets: &[String]) -> Result<(), AppError> {
+/// The scrubbed combined stdout and stderr on success.
+async fn run(exe: &Path, args: Vec<String>, step: &str, fail_msg: &str, secrets: &[String]) -> Result<String, AppError> {
     let fail = |message: String, output: Option<String>| AppError::RefreshFailed {
         step: step.into(),
         table: None,
@@ -58,14 +59,12 @@ async fn run(exe: &Path, args: Vec<String>, step: &str, fail_msg: &str, secrets:
         .output()
         .await
         .map_err(|e| fail(format!("could not run sqlpackage: {e}"), None))?;
-    if out.status.success() {
-        return Ok(());
-    }
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    Err(fail(fail_msg.into(), Some(scrub(&text, &secrets.iter().map(String::as_str).collect::<Vec<_>>()))))
+    let text = scrub(&text, &secrets.iter().map(String::as_str).collect::<Vec<_>>());
+    if out.status.success() { Ok(text) } else { Err(fail(fail_msg.into(), Some(text))) }
 }
 
-pub async fn extract(exe: &Path, source: &Connection, dacpac: &Path) -> Result<(), AppError> {
+pub async fn extract(exe: &Path, source: &Connection, dacpac: &Path) -> Result<String, AppError> {
     let args = vec![
         "/Action:Extract".into(),
         format!("/SourceConnectionString:{}", ado_string(source, &source.database)),
@@ -79,7 +78,7 @@ pub async fn extract(exe: &Path, source: &Connection, dacpac: &Path) -> Result<(
     run(exe, args, "extract", "sqlpackage could not extract the source schema.", &secrets(source)).await
 }
 
-pub async fn script(exe: &Path, dacpac: &Path, dest: &Connection, out_sql: &Path) -> Result<(), AppError> {
+pub async fn script(exe: &Path, dacpac: &Path, dest: &Connection, out_sql: &Path) -> Result<String, AppError> {
     let args = vec![
         "/Action:Script".into(),
         format!("/SourceFile:{}", dacpac.display()),
@@ -93,6 +92,14 @@ pub async fn script(exe: &Path, dacpac: &Path, dest: &Connection, out_sql: &Path
         "/p:ExcludeObjectTypes=Users;Logins;RoleMembership;Permissions;DatabaseRoles;ApplicationRoles;Credentials;DatabaseScopedCredentials".into(),
     ];
     run(exe, args, "schema", "sqlpackage could not generate the schema script.", &secrets(dest)).await
+}
+
+/// `sqlpackage /Version`, or why it couldn't be read; for the run log.
+pub async fn version(exe: &Path) -> String {
+    match Command::new(exe).arg("/Version").output().await {
+        Ok(out) => format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)).trim().to_string(),
+        Err(e) => format!("could not run sqlpackage: {e}"),
+    }
 }
 
 #[cfg(test)]
