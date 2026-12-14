@@ -3,7 +3,7 @@
 use crate::error::AppError;
 use crate::model::{Connection, Connections, TableInfo};
 use crate::refresh::{self, RunSummary};
-use crate::runlog::RunLog;
+use crate::runlog::{self, LogEntry, RunLog};
 use crate::{db, guard, settings, sqlpackage};
 use age::secrecy::{ExposeSecret, SecretString};
 use std::path::PathBuf;
@@ -116,6 +116,27 @@ pub async fn list_tables(connection: Connection) -> Result<Vec<TableInfo>, AppEr
 #[tauri::command]
 pub fn check_destination(source: Connection, destination: Connection) -> Result<(), AppError> {
     guard::check_destination(&source, &destination, &machine_name())
+}
+
+#[tauri::command]
+pub fn list_logs(app: AppHandle) -> Result<Vec<LogEntry>, AppError> {
+    runlog::list(&log_dir(&app)?).map_err(|e| AppError::Internal { message: format!("list logs: {e}") })
+}
+
+#[tauri::command]
+pub fn read_log(app: AppHandle, name: String) -> Result<String, AppError> {
+    runlog::read(&log_dir(&app)?, &name)
+}
+
+/// Opened from Rust so the frontend's opener permission stays limited to revealing one file.
+#[tauri::command]
+pub fn open_logs_folder(app: AppHandle) -> Result<(), AppError> {
+    use tauri_plugin_opener::OpenerExt;
+    let dir = log_dir(&app)?;
+    std::fs::create_dir_all(&dir).map_err(|e| AppError::Internal { message: format!("create logs folder: {e}") })?;
+    app.opener()
+        .open_path(dir.to_string_lossy(), None::<&str>)
+        .map_err(|e| AppError::Internal { message: format!("open logs folder: {e}") })
 }
 
 #[tauri::command]

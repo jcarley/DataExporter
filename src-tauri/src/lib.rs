@@ -26,6 +26,9 @@ pub fn run() {
             commands::list_tables,
             commands::check_destination,
             commands::start_refresh,
+            commands::list_logs,
+            commands::read_log,
+            commands::open_logs_folder,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

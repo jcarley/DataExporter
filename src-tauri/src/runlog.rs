@@ -1,6 +1,8 @@
 //! A plain-text log of one refresh run, written so a failure can be diagnosed from the file alone.
 
+use crate::error::AppError;
 use crate::sqlpackage::scrub;
+use serde::Serialize;
 use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -78,6 +80,68 @@ fn now(offset: UtcOffset) -> OffsetDateTime {
 fn clock_line(t: OffsetDateTime, fell_back: bool) -> String {
     let stamp = t.format(format_description!("[year]-[month]-[day] [hour]:[minute]:[second] [offset_hour sign:mandatory]:[offset_minute]")).unwrap_or_default();
     format!("started {stamp} ({})", if fell_back { "UTC: the local offset couldn't be read" } else { "local time" })
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Outcome {
+    Succeeded,
+    Failed,
+    Unfinished,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogEntry {
+    pub name: String,
+    pub outcome: Outcome,
+    pub size: u64,
+}
+
+fn outcome(text: &str) -> Outcome {
+    if text.contains("Run succeeded") {
+        Outcome::Succeeded
+    } else if text.contains("Run failed") {
+        Outcome::Failed
+    } else {
+        Outcome::Unfinished
+    }
+}
+
+/// The frontend picks logs by name, so only a bare `refresh-<digits and dashes>.log` is accepted.
+fn is_log_name(name: &str) -> bool {
+    name.strip_prefix("refresh-")
+        .and_then(|n| n.strip_suffix(".log"))
+        .is_some_and(|stem| !stem.is_empty() && stem.bytes().all(|b| b.is_ascii_digit() || b == b'-'))
+}
+
+/// The refresh logs in `dir`, newest first; a missing folder has none.
+pub fn list(dir: &Path) -> std::io::Result<Vec<LogEntry>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut logs: Vec<LogEntry> = entries
+        .filter_map(|e| {
+            let e = e.ok()?;
+            let name = e.file_name().into_string().ok().filter(|n| is_log_name(n))?;
+            let text = std::fs::read(e.path()).ok()?;
+            Some(LogEntry { outcome: outcome(&String::from_utf8_lossy(&text)), size: text.len() as u64, name })
+        })
+        .collect();
+    // By stem, so `refresh-T-2.log` sorts after `refresh-T.log`.
+    logs.sort_by(|a, b| b.name.trim_end_matches(".log").cmp(a.name.trim_end_matches(".log")));
+    Ok(logs)
+}
+
+pub fn read(dir: &Path, name: &str) -> Result<String, AppError> {
+    if !is_log_name(name) {
+        return Err(AppError::Internal { message: "Not a log file.".into() });
+    }
+    std::fs::read(dir.join(name))
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .map_err(|e| AppError::Internal { message: format!("read log: {e}") })
 }
 
 /// Leaves room for one more: deletes all but the newest `KEEP - 1` refresh logs.
@@ -171,5 +235,54 @@ mod tests {
         assert!(log.path().is_none());
         log.line("no panic");
         log.block("t", "b");
+    }
+
+    fn write(dir: &Path, name: &str, body: &str) {
+        std::fs::write(dir.join(name), body).unwrap();
+    }
+
+    #[test]
+    fn list_logs_missing_dir_is_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(list(&dir.path().join("logs")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn list_sorts_newest_first_and_reads_outcomes() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "refresh-2026-12-01-090000.log", "09:00 a\n09:01 Run succeeded in 2s: 1 tables\n");
+        write(dir.path(), "refresh-2026-12-02-090000.log", "09:00 a\n09:01 Run failed after 1s: boom\n");
+        write(dir.path(), "refresh-2026-12-03-090000.log", "09:00 a\n");
+        write(dir.path(), "connections.enc", "x");
+        write(dir.path(), "notes.txt", "Run succeeded");
+        let got: Vec<(String, Outcome)> = list(dir.path()).unwrap().into_iter().map(|e| (e.name, e.outcome)).collect();
+        assert_eq!(
+            got,
+            vec![
+                ("refresh-2026-12-03-090000.log".to_string(), Outcome::Unfinished),
+                ("refresh-2026-12-02-090000.log".to_string(), Outcome::Failed),
+                ("refresh-2026-12-01-090000.log".to_string(), Outcome::Succeeded),
+            ]
+        );
+    }
+
+    #[test]
+    fn outcome_unfinished_without_result_line() {
+        assert_eq!(outcome("09:00 started\n09:01 Step data\n"), Outcome::Unfinished);
+    }
+
+    #[test]
+    fn read_log_refuses_non_log_names() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["../connections.enc", "refresh-1.log/../x", "/etc/passwd", "..\\x.log", "connections.enc", "refresh-2026.txt", "refresh-../a.log", ""] {
+            assert!(read(dir.path(), name).is_err(), "{name:?} was accepted");
+        }
+    }
+
+    #[test]
+    fn read_returns_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "refresh-2026-12-14-154210-2.log", "hello\n");
+        assert_eq!(read(dir.path(), "refresh-2026-12-14-154210-2.log").unwrap(), "hello\n");
     }
 }
