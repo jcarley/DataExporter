@@ -11,9 +11,12 @@ pub fn check_destination(source: &Connection, dest: &Connection, machine_name: &
     if !is_local_server(&dest.server, machine_name) {
         return Err(AppError::DestinationNotLocal);
     }
+    // Local aliases collapse to "localhost"; a missing port means the default 1433 unless an instance is named.
     let norm = |s: &str| {
         let p = parse_server(s);
-        (p.host.to_lowercase(), p.instance.map(|i| i.to_lowercase()), p.port)
+        let host = if is_local_server(s, machine_name) { "localhost".to_string() } else { p.host.to_lowercase() };
+        let port = p.port.or(if p.instance.is_none() { Some(1433) } else { None });
+        (host, p.instance.map(|i| i.to_lowercase()), port)
     };
     if norm(&source.server) == norm(&dest.server) && source.database.eq_ignore_ascii_case(&dest.database) {
         return Err(AppError::DestinationIsSource);
@@ -53,6 +56,15 @@ mod tests {
         let src = c("localhost,14331", "Db");
         assert_eq!(check_destination(&src, &c("localhost,14331", "DB"), "m"), Err(AppError::DestinationIsSource));
         assert_eq!(check_destination(&src, &c("localhost,14331", "Db2"), "m"), Ok(()));
+    }
+
+    #[test]
+    fn check_destination_treats_aliases_as_same_server() {
+        for (s, d) in [(".", "localhost"), ("localhost", "localhost,1433"), ("(local)", "127.0.0.1"), ("MYPC", "localhost")] {
+            assert_eq!(check_destination(&c(s, "Db"), &c(d, "Db"), "mypc"), Err(AppError::DestinationIsSource), "{s} vs {d}");
+        }
+        assert_eq!(check_destination(&c("localhost,14331", "SeedDb"), &c("localhost,14332", "SeedLocal"), "m"), Ok(()));
+        assert_eq!(check_destination(&c("localhost,14331", "Db"), &c("localhost,14332", "Db"), "m"), Ok(()));
     }
 
     #[test]
