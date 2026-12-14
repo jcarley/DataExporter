@@ -67,6 +67,10 @@ pub async fn run(
 ) -> Result<RunSummary, AppError> {
     emit(RefreshEvent::LogFile { path: log.path().map(|p| p.display().to_string()) });
     log.line(&format!("DataExporter {} on {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS));
+    let clock = log.clock_line();
+    log.line(&clock);
+    #[cfg(windows)]
+    log.line(&format!("Windows version: {}", windows_version().await));
     log.line(&format!("sqlpackage: {} (version {})", exe.display(), sqlpackage::version(exe).await));
     for (role, c) in [("source", source), ("destination", dest)] {
         log.line(&format!(
@@ -91,7 +95,9 @@ pub async fn run(
             end_step();
             *current.lock().unwrap_or_else(|p| p.into_inner()) = Some((step, Instant::now()));
         }
-        say(&format!("{e:?}"));
+        if logged(&e) {
+            say(&format!("{e:?}"));
+        }
         emit(e);
     };
     let result = run_inner(exe, source, dest, tables, machine_name, &emit, &say).await;
@@ -230,6 +236,22 @@ async fn run_inner(
     emit(RefreshEvent::Step { step: Step::Cleanup });
     tmp.close().map_err(|e| fail("cleanup", None, e))?;
     Ok(summary)
+}
+
+/// Schema progress comes once per batch; the log keeps every 100th and the last (the UI still gets all).
+fn logged(e: &RefreshEvent) -> bool {
+    !matches!(e, RefreshEvent::SchemaProgress { done, total } if done % 100 != 0 && done != total)
+}
+
+/// `ver`'s output, or why it couldn't be read; for the run log.
+#[cfg(windows)]
+async fn windows_version() -> String {
+    // No console window flashes up from the GUI app.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    match tokio::process::Command::new("cmd").args(["/c", "ver"]).creation_flags(CREATE_NO_WINDOW).output().await {
+        Ok(out) => String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        Err(e) => format!("could not read: {e}"),
+    }
 }
 
 /// `@@VERSION` and edition, or why they couldn't be read; for the run log.
@@ -583,6 +605,14 @@ mod tests {
         assert_eq!(rows_per_insert(2000), 1);
         // One row of 2,100 parameters is the most a statement can carry; wider tables fail (see the shortcut note).
         assert_eq!(rows_per_insert(2100), 1);
+    }
+
+    #[test]
+    fn schema_progress_is_logged_every_100th_batch_and_the_last() {
+        let p = |done| logged(&RefreshEvent::SchemaProgress { done, total: 250 });
+        assert!(!p(1) && !p(99) && p(100) && !p(101) && p(200) && p(250));
+        assert!(logged(&RefreshEvent::Step { step: Step::Data }));
+        assert!(logged(&RefreshEvent::TableRows { table: "t".into(), rows: 1 }));
     }
 
     #[test]

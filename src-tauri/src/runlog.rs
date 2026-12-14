@@ -13,6 +13,8 @@ pub struct RunLog {
     file: Option<(PathBuf, File)>,
     secrets: Vec<String>,
     offset: UtcOffset,
+    /// The local offset couldn't be read, so times are UTC.
+    fell_back: bool,
 }
 
 impl RunLog {
@@ -20,7 +22,8 @@ impl RunLog {
         // Longest first, so a secret containing another is replaced whole.
         secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
         // On Unix this fails once threads exist; UTC is then good enough for a dev laptop.
-        let offset = UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC);
+        let local = UtcOffset::current_local_offset().ok();
+        let (offset, fell_back) = (local.unwrap_or(UtcOffset::UTC), local.is_none());
         let file = std::fs::create_dir_all(dir).ok().and_then(|_| {
             prune(dir);
             let stamp = now(offset).format(format_description!("[year]-[month]-[day]-[hour][minute][second]")).ok()?;
@@ -34,15 +37,20 @@ impl RunLog {
                 }
             })?
         });
-        RunLog { file, secrets, offset }
+        RunLog { file, secrets, offset, fell_back }
     }
 
     pub fn disabled() -> RunLog {
-        RunLog { file: None, secrets: Vec::new(), offset: UtcOffset::UTC }
+        RunLog { file: None, secrets: Vec::new(), offset: UtcOffset::UTC, fell_back: true }
     }
 
     pub fn path(&self) -> Option<&Path> {
         self.file.as_ref().map(|(p, _)| p.as_path())
+    }
+
+    /// The run's start as a full local date-time with its UTC offset.
+    pub fn clock_line(&self) -> String {
+        clock_line(now(self.offset), self.fell_back)
     }
 
     /// A timestamp, then the scrubbed text; continuation lines are indented by 2 spaces.
@@ -65,6 +73,11 @@ impl RunLog {
 
 fn now(offset: UtcOffset) -> OffsetDateTime {
     OffsetDateTime::now_utc().to_offset(offset)
+}
+
+fn clock_line(t: OffsetDateTime, fell_back: bool) -> String {
+    let stamp = t.format(format_description!("[year]-[month]-[day] [hour]:[minute]:[second] [offset_hour sign:mandatory]:[offset_minute]")).unwrap_or_default();
+    format!("started {stamp} ({})", if fell_back { "UTC: the local offset couldn't be read" } else { "local time" })
 }
 
 /// Leaves room for one more: deletes all but the newest `KEEP - 1` refresh logs.
@@ -93,6 +106,14 @@ mod tests {
             .collect();
         v.sort();
         v
+    }
+
+    #[test]
+    fn clock_line_shows_offset_and_says_when_it_fell_back() {
+        let t = time::macros::datetime!(2026-12-14 15:03:22 +01:00);
+        assert_eq!(clock_line(t, false), "started 2026-12-14 15:03:22 +01:00 (local time)");
+        let u = time::macros::datetime!(2026-12-14 14:03:22 UTC);
+        assert_eq!(clock_line(u, true), "started 2026-12-14 14:03:22 +00:00 (UTC: the local offset couldn't be read)");
     }
 
     #[test]
