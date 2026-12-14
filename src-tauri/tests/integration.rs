@@ -1,5 +1,5 @@
 //! Needs the Docker servers in docker/README.md: `cargo test --test integration -- --ignored`.
-use dataexporter_lib::refresh::{self, RunSummary};
+use dataexporter_lib::refresh::{self, RefreshEvent, RunSummary};
 use dataexporter_lib::{db, sqlpackage};
 use dataexporter_lib::error::AppError;
 use dataexporter_lib::runlog::RunLog;
@@ -78,12 +78,17 @@ const SELECTED: [&str; 3] = ["dbo.Customer", "dbo.Order Lines", "dbo.Invoice"];
 
 /// The run's result and the text of its log.
 async fn refresh_from(src: &Connection, dest: &Connection, tables: &[&str]) -> (Result<RunSummary, AppError>, String) {
+    refresh_hooked(src, dest, tables, |_| {}).await
+}
+
+/// `refresh_from` with a hook that sees every progress event.
+async fn refresh_hooked(src: &Connection, dest: &Connection, tables: &[&str], emit: impl Fn(RefreshEvent) + Send + Sync) -> (Result<RunSummary, AppError>, String) {
     let exe = sqlpackage::locate().expect("sqlpackage not found on PATH; see the sqlpackage note in docker/README.md");
     let tables: Vec<String> = tables.iter().map(|t| t.to_string()).collect();
     let dir = tempfile::tempdir().unwrap();
     let secrets = [src.password.clone(), dest.password.clone()].into_iter().flatten().collect();
     let mut log = RunLog::create(dir.path(), secrets);
-    let r = refresh::run(&exe, src, dest, &tables, "", |_| {}, &mut log).await;
+    let r = refresh::run(&exe, src, dest, &tables, "", emit, &mut log).await;
     let text = std::fs::read_to_string(log.path().expect("log enabled")).unwrap();
     (r, text)
 }
@@ -332,6 +337,39 @@ async fn failed_run_writes_log_without_password() {
     let e = r.unwrap_err();
     assert!(log.contains("Run failed") && log.contains(&e.to_string()), "{log}");
     assert!(!log.contains("Wrong#Pass9") && !log.contains(&env("DX_PASSWORD")), "{log}");
+}
+
+#[tokio::test]
+#[ignore]
+async fn data_failure_logs_path_and_columns_without_values() {
+    // Between the schema and data steps, give the destination table a column the copy can't fill.
+    let hook = |e: RefreshEvent| {
+        if matches!(&e, RefreshEvent::TableStarted { table, .. } if table == "dbo.Customer") {
+            std::thread::spawn(|| {
+                tokio::runtime::Runtime::new().unwrap().block_on(exec(&dest(), "SeedLocal", "ALTER TABLE dbo.Customer ADD Broken int NOT NULL"))
+            })
+            .join()
+            .unwrap();
+        }
+    };
+    let (r, log) = refresh_hooked(&source(), &dest(), &["dbo.Customer"], hook).await;
+    match r {
+        Err(AppError::RefreshFailed { step, table, .. }) => assert_eq!((step.as_str(), table.as_deref()), ("data", Some("dbo.Customer"))),
+        other => panic!("{other:?}"),
+    }
+    for want in [
+        "dbo.Customer: copying via bulk",
+        "dbo.Customer: source columns",
+        "column [Id] int max_length=4 precision=10 scale=0 nullable=0 collation=- computed=0 identity=1; read as [Id]",
+        "column [FirstName] nvarchar",
+        "SELECT [Id], [FirstName]",
+        "Run failed",
+    ] {
+        assert!(log.contains(want), "missing {want:?}:\n{log}");
+    }
+    let first = strings(&source(), "SeedDb", "SELECT TOP 1 FirstName FROM dbo.Customer ORDER BY Id").await;
+    assert_eq!(first, ["First1"]);
+    assert!(!log.contains("First1") && !log.contains("Last1") && !log.contains(&env("DX_PASSWORD")), "{log}");
 }
 
 #[tokio::test]

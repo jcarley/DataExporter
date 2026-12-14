@@ -188,12 +188,16 @@ async fn run_inner(
         emit(RefreshEvent::TableStarted { table: t.key.clone(), index: i + 1, total, row_count: t.row_count });
         let started = Instant::now();
         let f = |e: &dyn std::fmt::Display| fail("data", Some(&t.key), e);
-        let (rows, path) = if t.has_xml {
-            summary.tables_row_by_row.push(t.key.clone());
-            (insert_table(&mut src, &mut dst, t, emit).await.map_err(|e| f(&e))?, "insert (xml column)".to_string())
-        } else {
+        // One block, so every failure below reaches the column report.
+        let copied: Result<(u64, String), AppError> = async {
+            if t.has_xml {
+                say(&format!("{}: copying via insert (xml column)", t.key));
+                summary.tables_row_by_row.push(t.key.clone());
+                return Ok((insert_table(&mut src, &mut dst, t, emit).await.map_err(|e| f(&e))?, "insert (xml column)".to_string()));
+            }
+            say(&format!("{}: copying via bulk", t.key));
             match copy_table(&mut src, &mut dst, t, emit).await {
-                Ok(n) => (n, "bulk".to_string()),
+                Ok(n) => Ok((n, "bulk".to_string())),
                 Err(e) if is_too_large(&e) => {
                     say(&format!("{}: bulk copy hit a value over 64 KB ({e}); starting again with inserts", t.key));
                     // The source stream and the bulk load are mid-flight: start again on fresh connections.
@@ -202,9 +206,17 @@ async fn run_inner(
                     // Not TRUNCATE: it fails on a table a foreign key references, even with constraints disabled.
                     dst.simple_query(format!("DELETE FROM {}", t.quoted)).await.map_err(|e| f(&e))?.into_results().await.map_err(|e| f(&e))?;
                     summary.tables_row_by_row.push(t.key.clone());
-                    (insert_table(&mut src, &mut dst, t, emit).await.map_err(|e| f(&e))?, format!("bulk → insert (value over 64 KB: {e})"))
+                    Ok((insert_table(&mut src, &mut dst, t, emit).await.map_err(|e| f(&e))?, format!("bulk → insert (value over 64 KB: {e})")))
                 }
-                Err(e) => return Err(f(&e)),
+                Err(e) => Err(f(&e)),
+            }
+        }
+        .await;
+        let (rows, path) = match copied {
+            Ok(v) => v,
+            Err(e) => {
+                describe_table(source, t, say).await;
+                return Err(e);
             }
         };
         say(&format!("{}: {rows} rows via {path} in {:.1?}", t.key, started.elapsed()));
@@ -231,6 +243,42 @@ async fn server_info(c: &mut Client) -> String {
         Ok(None) => "no answer".into(),
         Err(e) => format!("could not read: {e}"),
     }
+}
+
+/// Best-effort, after a data-step failure: each source column's definition and read expression,
+/// and the SELECT the copy ran. Metadata only, never row values. On a fresh connection, as the
+/// run's may be mid-stream.
+async fn describe_table(source: &Connection, t: &Table, say: &impl Fn(&str)) {
+    let report = async {
+        let mut c = db::connect(source, &source.database).await.map_err(|e| e.to_string())?;
+        let reads = copy_columns(&mut c, t).await.map_err(|e| e.to_string())?;
+        // One string per column, so no typed read can panic on an unexpected type.
+        let sql = "SELECT QUOTENAME(c.name), CONCAT(QUOTENAME(c.name), N' ', TYPE_NAME(c.user_type_id), \
+              CASE WHEN c.user_type_id <> c.system_type_id THEN N' (base ' + TYPE_NAME(c.system_type_id) + N')' ELSE N'' END, \
+              N' max_length=', c.max_length, N' precision=', c.precision, N' scale=', c.scale, N' nullable=', CAST(c.is_nullable AS int), \
+              N' collation=', COALESCE(c.collation_name, N'-'), N' computed=', CAST(c.is_computed AS int), N' identity=', CAST(c.is_identity AS int)) \
+            FROM sys.columns c WHERE c.object_id = OBJECT_ID(@P1) ORDER BY c.column_id";
+        let rows = c.query(sql, &[&t.quoted]).await.map_err(|e| e.to_string())?.into_first_result().await.map_err(|e| e.to_string())?;
+        let text = |r: &tiberius::Row, i| r.try_get::<&str, _>(i).ok().flatten().unwrap_or_default().to_string();
+        let lines: Vec<String> = rows
+            .iter()
+            .map(|r| column_line(&text(r, 1), reads.iter().find(|(name, _)| *name == text(r, 0)).map(|(_, expr)| expr.as_str())))
+            .collect();
+        Ok::<_, String>(format!("{}\nselect: {}", lines.join("\n"), select_sql(&reads, &t.quoted)))
+    };
+    match report.await {
+        Ok(r) => say(&format!("{}: source columns\n{r}", t.key)),
+        Err(e) => say(&format!("{}: source columns unavailable: {e}", t.key)),
+    }
+}
+
+fn column_line(definition: &str, read: Option<&str>) -> String {
+    format!("column {definition}; {}", read.map_or("not copied".to_string(), |r| format!("read as {r}")))
+}
+
+/// The SELECT both copy paths read with.
+fn select_sql(cols: &[(String, String)], quoted: &str) -> String {
+    format!("SELECT {} FROM {quoted}", cols.iter().map(|(_, expr)| expr.as_str()).collect::<Vec<_>>().join(", "))
 }
 
 /// tiberius 0.13 bulk load can't send a (max) value over 65,535 bytes; such tables fall back to inserts.
@@ -377,11 +425,10 @@ async fn copy_columns(src: &mut Client, t: &Table) -> tiberius::Result<Vec<(Stri
 async fn copy_table(src: &mut Client, dst: &mut Client, t: &Table, emit: &impl Fn(RefreshEvent)) -> tiberius::Result<u64> {
     let cols = copy_columns(src, t).await?;
     let col_refs: Vec<&str> = cols.iter().map(|(name, _)| name.as_str()).collect();
-    let select: Vec<&str> = cols.iter().map(|(_, expr)| expr.as_str()).collect();
     let q = &t.quoted;
     dst.simple_query(format!("ALTER TABLE {q} NOCHECK CONSTRAINT ALL; DISABLE TRIGGER ALL ON {q};")).await?.into_results().await?;
 
-    let mut rows = src.simple_query(format!("SELECT {} FROM {q}", select.join(", "))).await?.into_row_stream();
+    let mut rows = src.simple_query(select_sql(&cols, q)).await?.into_row_stream();
     let opts = SqlBulkCopyOption::KeepIdentity | SqlBulkCopyOption::KeepNulls | SqlBulkCopyOption::TableLock;
     let mut bulk = dst.bulk_insert_with_options(q, &col_refs, opts, &[]).await?;
     let mut n = 0u64;
@@ -407,7 +454,6 @@ async fn copy_table(src: &mut Client, dst: &mut Client, t: &Table, emit: &impl F
 async fn insert_table(src: &mut Client, dst: &mut Client, t: &Table, emit: &impl Fn(RefreshEvent)) -> tiberius::Result<u64> {
     let cols = copy_columns(src, t).await?;
     let names: Vec<&str> = cols.iter().map(|(name, _)| name.as_str()).collect();
-    let select: Vec<&str> = cols.iter().map(|(_, expr)| expr.as_str()).collect();
     let q = &t.quoted;
     dst.simple_query(format!("ALTER TABLE {q} NOCHECK CONSTRAINT ALL; DISABLE TRIGGER ALL ON {q};")).await?.into_results().await?;
     let identity = dst.query("SELECT CAST(OBJECTPROPERTY(OBJECT_ID(@P1), 'TableHasIdentity') AS int)", &[q]).await?.into_row().await?.and_then(|r| r.get::<i32, _>(0)) == Some(1);
@@ -417,7 +463,7 @@ async fn insert_table(src: &mut Client, dst: &mut Client, t: &Table, emit: &impl
 
     let head = format!("INSERT INTO {q} ({}) VALUES ", names.join(", "));
     let per = rows_per_insert(cols.len());
-    let mut rows = src.simple_query(format!("SELECT {} FROM {q}", select.join(", "))).await?.into_row_stream();
+    let mut rows = src.simple_query(select_sql(&cols, q)).await?.into_row_stream();
     let mut buf = Vec::with_capacity(per);
     let mut bytes = 0usize;
     let mut n = 0u64;
@@ -537,6 +583,14 @@ mod tests {
         assert_eq!(rows_per_insert(2000), 1);
         // One row of 2,100 parameters is the most a statement can carry; wider tables fail (see the shortcut note).
         assert_eq!(rows_per_insert(2100), 1);
+    }
+
+    #[test]
+    fn column_report_lines() {
+        assert_eq!(column_line("[Price] money", Some("CAST([Price] AS decimal(19, 4))")), "column [Price] money; read as CAST([Price] AS decimal(19, 4))");
+        assert_eq!(column_line("[Total] int computed=1", None), "column [Total] int computed=1; not copied");
+        let cols = [("[Id]".to_string(), "[Id]".to_string()), ("[Body]".to_string(), "CAST([Body] AS nvarchar(max))".to_string())];
+        assert_eq!(select_sql(&cols, "[dbo].[Documents]"), "SELECT [Id], CAST([Body] AS nvarchar(max)) FROM [dbo].[Documents]");
     }
 
     #[test]
