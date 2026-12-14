@@ -1,6 +1,6 @@
 import { Button, Checkbox, Label, Select, TextInput } from "flowbite-react";
 import { CircleAlert, CircleCheck, Database } from "lucide-react";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { testConnection, type Auth, type Connection } from "../lib/exporterClient";
 import { toAppError } from "../lib/ipc";
 
@@ -23,22 +23,30 @@ export default function ConnectionCard({ title, value, onChange, onConnected }: 
   const id = useId();
   const [status, setStatus] = useState<Status>(null);
   const [testing, setTesting] = useState(false);
+  const inflight = useRef(false);
+  const run = useRef(0); // bumped by every edit and test; results of older runs are dropped
 
   const edit = (patch: Partial<Connection>) => {
+    run.current++;
     setStatus(null);
     onChange({ ...value, ...patch });
   };
 
   const test = async () => {
+    if (inflight.current) return;
+    inflight.current = true;
+    const mine = ++run.current;
     setStatus(null);
     setTesting(true);
     try {
       await testConnection(value);
+      if (mine !== run.current) return;
       setStatus({ kind: "ok" });
       await onConnected?.();
     } catch (e) {
-      setStatus({ kind: "error", message: messageOf(e) });
+      if (mine === run.current) setStatus({ kind: "error", message: messageOf(e) });
     } finally {
+      inflight.current = false;
       setTesting(false);
     }
   };
