@@ -10,6 +10,7 @@ pub struct Batch {
 }
 
 pub fn split(script: &str) -> Vec<Batch> {
+    let script = script.strip_prefix('\u{feff}').unwrap_or(script);
     let mut vars: HashMap<String, String> = HashMap::new();
     let mut out = Vec::new();
     let mut pending: Option<String> = None;
@@ -86,6 +87,12 @@ mod tests {
         let b = split(SAMPLE);
         assert!(b.iter().all(|b| !b.sql.contains("$(")));
         assert!(b.iter().any(|b| b.sql.contains("USE [Local]")));
+    }
+
+    #[test]
+    fn split_strips_bom() {
+        let b = split(&format!("\u{feff}{SAMPLE}"));
+        assert!(b.iter().all(|b| !b.sql.contains("$(") && !b.sql.contains('\u{feff}')));
     }
 
     #[test]
