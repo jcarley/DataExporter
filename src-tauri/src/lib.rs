@@ -2,6 +2,7 @@ pub mod error;
 pub mod guard;
 pub mod model;
 pub mod settings;
+pub mod script;
 pub mod sqlpackage;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

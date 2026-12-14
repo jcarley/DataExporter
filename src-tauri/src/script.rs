@@ -1,0 +1,110 @@
+//! Splits a sqlpackage SQLCMD deploy script into executable batches.
+
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Batch {
+    pub sql: String,
+    /// e.g. "View [dbo].[RemoteCustomers]", taken from the preceding `Creating ...` PRINT.
+    pub object: Option<String>,
+}
+
+pub fn split(script: &str) -> Vec<Batch> {
+    let mut vars: HashMap<String, String> = HashMap::new();
+    let mut out = Vec::new();
+    let mut pending: Option<String> = None;
+    let mut buf: Vec<String> = Vec::new();
+
+    for line in script.lines() {
+        let t = line.trim();
+        if t.starts_with(':') {
+            if let Some(rest) = strip_ci(t, ":setvar") {
+                let rest = rest.trim();
+                let (name, val) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+                let val = val.trim();
+                let val = val.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(val);
+                vars.insert(name.to_string(), val.to_string());
+            }
+            continue;
+        }
+        if is_go(t) {
+            flush(&mut buf, &mut pending, &mut out);
+            continue;
+        }
+        let mut l = line.to_string();
+        for (k, v) in &vars {
+            l = l.replace(&format!("$({k})"), v);
+        }
+        buf.push(l);
+    }
+    flush(&mut buf, &mut pending, &mut out);
+    out
+}
+
+fn strip_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    s.get(..prefix.len()).filter(|p| p.eq_ignore_ascii_case(prefix)).map(|_| &s[prefix.len()..])
+}
+
+fn is_go(t: &str) -> bool {
+    strip_ci(t, "go").is_some_and(|r| {
+        let r = r.trim();
+        r.is_empty() || (t.as_bytes()[2].is_ascii_whitespace() && r.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
+
+fn flush(buf: &mut Vec<String>, pending: &mut Option<String>, out: &mut Vec<Batch>) {
+    let sql = buf.join("\n").trim().to_string();
+    buf.clear();
+    if sql.is_empty() {
+        return;
+    }
+    // shortcut: a PRINT batch is a single line; multi-statement PRINT batches are kept.
+    if strip_ci(&sql, "PRINT").is_some() && !sql.contains('\n') {
+        if let Some(obj) = creating_object(&sql) {
+            *pending = Some(obj);
+        }
+        return;
+    }
+    out.push(Batch { sql, object: pending.take() });
+}
+
+/// `PRINT N'Creating <Type> <name>...';` -> `<Type> <name>`
+fn creating_object(print: &str) -> Option<String> {
+    let rest = &print[print.find("'Creating ")? + "'Creating ".len()..];
+    let end = rest.rfind("...'")?;
+    Some(rest[..end].to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = include_str!("testdata/deploy_sample.sql");
+
+    #[test]
+    fn split_substitutes_variables() {
+        let b = split(SAMPLE);
+        assert!(b.iter().all(|b| !b.sql.contains("$(")));
+        assert!(b.iter().any(|b| b.sql.contains("USE [Local]")));
+    }
+
+    #[test]
+    fn split_names_objects() {
+        let b = split(SAMPLE);
+        let t = b.iter().find(|b| b.sql.contains("CREATE TABLE")).unwrap();
+        assert_eq!(t.object.as_deref(), Some("Table [dbo].[Customer]"));
+        let v = b.iter().find(|b| b.sql.contains("CREATE VIEW")).unwrap();
+        assert_eq!(v.object.as_deref(), Some("View [dbo].[RemoteCustomers]"));
+        assert!(b.iter().all(|b| !b.sql.starts_with("PRINT N'Creating")));
+        assert!(b.iter().all(|b| !b.sql.contains("Update complete")));
+    }
+
+    #[test]
+    fn split_handles_go_variants() {
+        let sql: Vec<_> = split("A\n  go  \nB\nGO 2\nSELECT 'GO'\nC GO\n")
+            .into_iter()
+            .map(|b| b.sql)
+            .collect();
+        assert_eq!(sql, ["A", "B", "SELECT 'GO'\nC GO"]);
+    }
+}
