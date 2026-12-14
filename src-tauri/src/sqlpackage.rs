@@ -1,5 +1,5 @@
 use crate::error::AppError;
-use crate::model::{Connection, ado_string};
+use crate::model::{Connection, ado_string, ado_value};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
@@ -40,11 +40,12 @@ pub fn scrub(output: &str, secrets: &[&str]) -> String {
     secrets.iter().filter(|s| !s.is_empty()).fold(output.to_string(), |o, s| o.replace(s, "***"))
 }
 
-fn secrets(c: &Connection) -> Vec<&str> {
-    c.password.as_deref().filter(|p| !p.is_empty()).into_iter().collect()
+/// Escaped ADO form first (it is longer), then the raw password.
+fn secrets(c: &Connection) -> Vec<String> {
+    c.password.iter().filter(|p| !p.is_empty()).flat_map(|p| [ado_value(p), p.clone()]).collect()
 }
 
-async fn run(exe: &Path, args: Vec<String>, step: &str, fail_msg: &str, secrets: &[&str]) -> Result<(), AppError> {
+async fn run(exe: &Path, args: Vec<String>, step: &str, fail_msg: &str, secrets: &[String]) -> Result<(), AppError> {
     let fail = |message: String, output: Option<String>| AppError::RefreshFailed {
         step: step.into(),
         table: None,
@@ -61,7 +62,7 @@ async fn run(exe: &Path, args: Vec<String>, step: &str, fail_msg: &str, secrets:
         return Ok(());
     }
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-    Err(fail(fail_msg.into(), Some(scrub(&text, secrets))))
+    Err(fail(fail_msg.into(), Some(scrub(&text, &secrets.iter().map(String::as_str).collect::<Vec<_>>()))))
 }
 
 pub async fn extract(exe: &Path, source: &Connection, dacpac: &Path) -> Result<(), AppError> {
@@ -108,6 +109,17 @@ mod tests {
         assert_eq!(c[0], Path::new("a").join(exe));
         assert_eq!(c[1], Path::new("b").join(exe));
         assert_eq!(c[2], Path::new("/h").join(".dotnet").join("tools").join(exe));
+    }
+
+    #[test]
+    fn scrub_hides_ado_escaped_password() {
+        let c = Connection {
+            server: "s".into(), database: "d".into(), auth: Auth::Sql,
+            username: Some("u".into()), password: Some("p;a\"b".into()), trust_server_certificate: true,
+        };
+        let echoed = format!("bad: {}", ado_string(&c, "d"));
+        let out = scrub(&echoed, &secrets(&c).iter().map(String::as_str).collect::<Vec<_>>());
+        assert!(!out.contains("a\"\"b") && !out.contains("p;a"), "{out}");
     }
 
     #[test]

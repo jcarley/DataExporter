@@ -43,7 +43,7 @@ pub fn quote_ident(s: &str) -> String {
     format!("[{}]", s.replace(']', "]]"))
 }
 
-fn ado_value(v: &str) -> String {
+pub(crate) fn ado_value(v: &str) -> String {
     if v.contains([';', '"', '\'', '{', '}', '=']) {
         format!("\"{}\"", v.replace('"', "\"\""))
     } else {
