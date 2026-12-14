@@ -8,13 +8,14 @@ Export the DDL and data for every artifact in a SQL Server database (tables, vie
 
 ## Project state
 
-Working Tauri 2 + React 19 app: refreshes a local SQL Server database from a test server (sqlpackage extracts the schema, the app runs the generated script batch by batch and lists skipped objects, tiberius bulk-copies data keeping identity values, sequences are restarted). Connections are saved encrypted in `~/.dataexporter/connections.enc`; table selections in plain `selections.json`. Design: `docs/superpowers/specs/2026-12-14-local-refresh-design.md`. Windows-only paths are verified by hand with `docs/windows-checklist.md`.
+Working Tauri 2 + React 19 app: refreshes a local SQL Server database from a test server (sqlpackage extracts the schema, the app runs the generated script batch by batch and lists skipped objects, tiberius bulk-copies data keeping identity values, sequences are restarted; xml tables and values over 64 KB fall back to row-by-row inserts). Every run writes a scrubbed log to `~/.dataexporter/logs/refresh-*.log` (newest 20 kept). Connections are saved encrypted in `~/.dataexporter/connections.enc`; table selections in plain `selections.json`. Design: `docs/superpowers/specs/2026-12-14-local-refresh-design.md`. Windows-only paths are verified by hand with `docs/windows-checklist.md`.
 
 The frontend stack and design below are carried over from the sibling project `../hideaway`. When unsure how something should be wired, check how hideaway does it (`package.json`, `vite.config.ts`, `vitest.config.ts`, `src/index.css`, `src/theme/`, `src/test/`), but do not copy its `.claude/` folder or its feature workflow; this project plans and specs work differently.
 
 ## Commands
 
 ```sh
+make help                   # Makefile wraps the common tasks: setup, dev, build, windows (cross-compile dist-windows/DataExporter.exe from the Mac), test, test-integration
 npm install                 # install frontend deps + Tauri CLI
 npm run tauri dev           # run the desktop app (starts Vite on :1420 via beforeDevCommand)
 npm run tauri build         # production bundle (runs `npm run build` first)
@@ -36,7 +37,7 @@ Frontend tests: `npm test` (`vitest run`) and `npm run test:watch`. No linter is
 ## Architecture
 
 - `src/` — React frontend. Calls Rust via `invoke("<command>", { args })` from `@tauri-apps/api/core`.
-- `src-tauri/src/lib.rs` — declares the modules (error, model, guard, settings, sqlpackage, script, db, refresh, commands) and `run()`. Backend commands are `#[tauri::command]` fns in `commands.rs`, registered in `tauri::generate_handler![...]` inside `run()`. `main.rs` only calls `run()`; keep it that way (mobile entry point depends on it).
+- `src-tauri/src/lib.rs` — declares the modules (error, model, guard, settings, sqlpackage, script, db, refresh, runlog, commands) and `run()`. Backend commands are `#[tauri::command]` fns in `commands.rs`, registered in `tauri::generate_handler![...]` inside `run()`. `main.rs` only calls `run()`; keep it that way (mobile entry point depends on it).
 - `src-tauri/capabilities/default.json` — permissions granted to the `main` window. Adding a Tauri plugin (fs, dialog, etc.) requires: the Cargo crate, the npm package, `.plugin(...)` in `run()`, and its permission here.
 - `src-tauri/tauri.conf.json` — app identifier `com.compeer.dataexporter`; dev URL is fixed at port 1420 (`strictPort`), so a port conflict fails `tauri dev` rather than picking another port.
 - Rust edition 2024; release profile uses LTO, `panic = "abort"`, and strip.

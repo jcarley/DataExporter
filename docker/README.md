@@ -17,6 +17,8 @@ export DX_SOURCE=localhost,14331 DX_DEST=localhost,14332 DX_PASSWORD='DataExport
 cd src-tauri && cargo test --test integration -- --ignored --test-threads=1
 ```
 
+Or, from the repo root: `DX_PASSWORD='DataExporter#2026' make test-integration` (sets the other variables and uses the repo-local sqlpackage in `.superpowers/tools` if present).
+
 First start pulls ~1.5 GB and takes a minute or two under emulation.
 `SeedDb` holds Customer (1,000 rows, ids 1000..3997, step 3), `[Order Lines]` (5,000),
 AuditLog (2,000), Invoice (100; computed + rowversion), sequence `InvoiceNo`,

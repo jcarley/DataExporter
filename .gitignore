@@ -28,3 +28,6 @@ dist-ssr
 
 # SDD scratch
 .superpowers/
+
+# Windows cross-build output
+dist-windows/

@@ -15,7 +15,7 @@ Tick each item. Part 1 runs on the Mac with Docker; part 2 on the Windows laptop
 ## 2. Windows laptop
 
 - [ ] SQL Server Configuration Manager: under SQL Server Network Configuration, enable TCP/IP for the local instance and restart the service (Developer and Express editions ship with it off; the app only connects over TCP). For a named instance, also start the SQL Server Browser service, or connect with `host,port` instead.
-- [ ] `npm install`, then `npm run tauri build`. Install/run the built app.
+- [ ] Get the app: copy `dist-windows/DataExporter.exe` (built on the Mac with `make windows`) to the laptop and run it. If it doesn't open, install the Microsoft Edge WebView2 runtime. Without the Mac build: `npm install`, then `npm run tauri build -- --no-bundle`, and run `src-tauri\target\release\DataExporter.exe`.
 - [ ] sqlpackage not installed: the blocking dialog appears. Install via `dotnet tool install -g microsoft.sqlpackage`, select Check again: the dialog clears.
 - [ ] Uninstall that, repeat with the MSI install from Microsoft's sqlpackage download page (found under `C:\Program Files\Microsoft SQL Server\<170|160|150>\DAC\bin\`).
 - [ ] Windows auth to the local default instance: Test connection succeeds.
@@ -23,6 +23,8 @@ Tick each item. Part 1 runs on the Mac with Docker; part 2 on the Windows laptop
 - [ ] SQL login to the test server: Test connection succeeds.
 - [ ] One connection with "Trust server certificate" unticked: it connects, or fails with an error message. If the app closes instead, the TLS library found no trusted root certificates on this machine (the release build aborts on that panic); report it.
 - [ ] Refresh from the real test database into local, with the destination using Windows authentication. Objects that can't be created (linked-server views/procs) are listed as skipped. Spot-check row counts of a few tables against test.
+- [ ] A refresh that includes a table with `xml` or large values lists it under "Copied row by row (large values)" in the summary.
+- [ ] **Show log file** opens Explorer on the log (`%USERPROFILE%\.dataexporter\logs\refresh-*.log`), and the log has no password in it.
 - [ ] Guard: set the destination to the test server. The refresh is refused.
 - [ ] Restart, unlock with the password; Start fresh; table selections are kept.
 
