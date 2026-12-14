@@ -10,16 +10,19 @@ Tick each item. Part 1 runs on the Mac with Docker; part 2 on the Windows laptop
 - [ ] Refresh, typing `SeedLocal` to confirm. It finishes, and the summary lists `View [dbo].[RemoteCustomers]`, `View [dbo].[RemoteCustomerCount]` and `Procedure [dbo].[RemoteCustomerProc]` as skipped.
 - [ ] Set a password when asked. Restart the app, unlock: connection fields and the AuditLog untick are restored.
 - [ ] Restart, choose Start fresh (confirm), re-enter the source: the AuditLog untick is still restored.
+- [ ] Restart, unlock, and select Refresh straight away without testing either connection: the table list has loaded, the run copies data (not "0 tables"), and the AuditLog untick is still restored afterwards.
 
 ## 2. Windows laptop
 
+- [ ] SQL Server Configuration Manager: under SQL Server Network Configuration, enable TCP/IP for the local instance and restart the service (Developer and Express editions ship with it off; the app only connects over TCP). For a named instance, also start the SQL Server Browser service, or connect with `host,port` instead.
 - [ ] `npm install`, then `npm run tauri build`. Install/run the built app.
 - [ ] sqlpackage not installed: the blocking dialog appears. Install via `dotnet tool install -g microsoft.sqlpackage`, select Check again: the dialog clears.
 - [ ] Uninstall that, repeat with the MSI install from Microsoft's sqlpackage download page (found under `C:\Program Files\Microsoft SQL Server\<170|160|150>\DAC\bin\`).
 - [ ] Windows auth to the local default instance: Test connection succeeds.
 - [ ] Windows auth to a named instance (`.\NAME` or `machine\NAME`): Test connection succeeds.
 - [ ] SQL login to the test server: Test connection succeeds.
-- [ ] Refresh from the real test database into local. Objects that can't be created (linked-server views/procs) are listed as skipped. Spot-check row counts of a few tables against test.
+- [ ] One connection with "Trust server certificate" unticked: it connects, or fails with an error message. If the app closes instead, the TLS library found no trusted root certificates on this machine (the release build aborts on that panic); report it.
+- [ ] Refresh from the real test database into local, with the destination using Windows authentication. Objects that can't be created (linked-server views/procs) are listed as skipped. Spot-check row counts of a few tables against test.
 - [ ] Guard: set the destination to the test server. The refresh is refused.
 - [ ] Restart, unlock with the password; Start fresh; table selections are kept.
 
@@ -30,3 +33,5 @@ No fixes planned, just look:
 - A console window flashing when sqlpackage runs.
 - Connecting to the test server by IP address needs "Trust server certificate" ticked (certificate IP names aren't validated).
 - "Test connection" against an unreachable host can take a minute or two to fail (no connect timeout yet).
+- "Connection refused" to a local instance usually means TCP/IP is disabled (see the first Windows step).
+- Known copy limits (tiberius 0.13): tables with an `xml` column are refused before anything is dropped, and a `varchar(max)`, `nvarchar(max)` or `varbinary(max)` value over 64 KB stops the run at that table. Note which test tables hit either.
