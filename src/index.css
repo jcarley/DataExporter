@@ -1,0 +1,85 @@
+@import "tailwindcss";
+@import "flowbite-react/plugin/tailwindcss";
+@source "../.flowbite-react/class-list.json";
+
+/* Always light: a dark variant only applies under a .dark class the app never sets. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Clean slate tokens. This file is the only place under src/ with hex colours. */
+@theme {
+  /* Fixed by CLAUDE.md */
+  --color-paper: #FFFFFF;
+  --color-sidebar: #FAFAFB;
+  --color-fog: #F6F7F9;
+  --color-border: #E7E8EC;
+  --color-ink: #1C1D22;
+  --color-muted: #666975;
+  --color-primary: #2D5BFF;
+  --color-primary-soft: #EDF1FF;
+
+  /* Added by the Clean slate restyle */
+  --color-primary-strong: #2442B8;
+  --color-control: #858893;
+  --color-wash: #EFF0F3;
+  --color-danger: #B42318;
+  --color-danger-soft: #FDF0F0;
+  --color-warning: #8A5D00;
+  --color-warning-soft: #FDF4E3;
+  --color-success: #176B37;
+  --color-success-soft: #EAF6EE;
+
+  /* Type */
+  --font-sans:
+    "Geist Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif, "Apple Color Emoji",
+    "Segoe UI Emoji";
+  --font-mono:
+    "Geist Mono Variable", ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+
+  --text-title: 1.625rem; /* 26px, page titles, with font-bold */
+  --text-title--line-height: 1.15;
+  --text-title--letter-spacing: -0.015em;
+  --text-card-title: 0.9375rem; /* 15px, card and empty-state titles, with font-semibold */
+  --text-card-title--line-height: 1.4;
+  --text-code: 0.8125rem; /* 13px, keys, values, slugs, the mask and the revealed chip */
+  --text-code--line-height: 1.5;
+}
+
+/*
+ * Unlayered and after the Flowbite import, so it wins over the plugin's own
+ * :root rule. Points Flowbite's numbered scales at the tokens (design 2.4).
+ */
+:root {
+  color-scheme: light;
+
+  --gray-50: var(--color-fog);
+  --gray-100: var(--color-fog);
+  --gray-200: var(--color-border);
+  --gray-300: var(--color-control);
+  --gray-400: var(--color-control);
+  --gray-500: var(--color-muted);
+  --gray-600: var(--color-muted);
+  --gray-700: var(--color-ink);
+  --gray-800: var(--color-ink);
+  --gray-900: var(--color-ink);
+
+  --primary-50: var(--color-primary-soft);
+  --primary-100: var(--color-primary-soft);
+  --primary-200: var(--color-primary-soft);
+  --primary-300: var(--color-primary);
+  --primary-400: var(--color-primary);
+  --primary-500: var(--color-primary);
+  --primary-600: var(--color-primary);
+  --primary-700: var(--color-primary);
+  --primary-800: var(--color-primary-strong);
+  --primary-900: var(--color-primary-strong);
+}
+
+@layer base {
+  body {
+    background-color: var(--color-paper);
+    color: var(--color-ink);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }
+}
