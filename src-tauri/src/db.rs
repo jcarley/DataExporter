@@ -23,10 +23,16 @@ fn auth(c: &Connection) -> Result<AuthMethod, AppError> {
     }
 }
 
+/// `.` and `(local)` mean this machine to SQL Server tools, but not to DNS.
+fn tcp_host(host: &str) -> &str {
+    if host == "." || host.eq_ignore_ascii_case("(local)") { "localhost" } else { host }
+}
+
 pub async fn connect(c: &Connection, database: &str) -> Result<Client, AppError> {
     let parts = parse_server(&c.server);
+    let host = tcp_host(&parts.host);
     let mut cfg = Config::new();
-    cfg.host(&parts.host);
+    cfg.host(host); // also where SQL Browser is asked for a named instance's port
     cfg.database(database);
     cfg.authentication(auth(c)?);
     if c.trust_server_certificate {
@@ -36,13 +42,13 @@ pub async fn connect(c: &Connection, database: &str) -> Result<Client, AppError>
     let tcp = match (parts.port, &parts.instance) {
         (Some(port), _) => {
             cfg.port(port);
-            TcpStream::connect((parts.host.as_str(), port)).await
+            TcpStream::connect((host, port)).await
         }
         (None, Some(instance)) => {
             cfg.instance_name(instance);
             TcpStream::connect_named(&cfg).await.map_err(|e| std::io::Error::other(e.to_string()))
         }
-        (None, None) => TcpStream::connect((parts.host.as_str(), 1433)).await,
+        (None, None) => TcpStream::connect((host, 1433)).await,
     }
     .map_err(|e| conn_err(c, e))?;
     tcp.set_nodelay(true).map_err(|e| conn_err(c, e))?;
@@ -77,4 +83,18 @@ pub async fn list_tables(c: &Connection) -> Result<Vec<TableInfo>, AppError> {
             row_count: r.get::<i64, _>(2).unwrap_or(0),
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tcp_host;
+
+    #[test]
+    fn local_aliases_connect_to_localhost() {
+        for h in [".", "(local)", "(LOCAL)"] {
+            assert_eq!(tcp_host(h), "localhost", "{h}");
+        }
+        assert_eq!(tcp_host("MYPC"), "MYPC");
+        assert_eq!(tcp_host("127.0.0.1"), "127.0.0.1");
+    }
 }
