@@ -53,22 +53,32 @@ pub fn connections_exist(app: AppHandle) -> Result<bool, AppError> {
     Ok(settings::connections_exists(&settings_dir(&app)?))
 }
 
+/// scrypt is slow (about a second), so keep it off the main thread.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, AppError> + Send + 'static) -> Result<T, AppError> {
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| AppError::Internal { message: format!("background task: {e}") })?
+}
+
 #[tauri::command]
-pub fn unlock_connections(app: AppHandle, session: State<'_, Session>, password: String) -> Result<Connections, AppError> {
-    let c = settings::load_connections(&settings_dir(&app)?, &password)?;
+pub async fn unlock_connections(app: AppHandle, session: State<'_, Session>, password: String) -> Result<Connections, AppError> {
+    let dir = settings_dir(&app)?;
+    let pw = password.clone();
+    let c = blocking(move || settings::load_connections(&dir, &pw)).await?;
     *lock(&session) = Some(SecretString::from(password));
     Ok(c)
 }
 
 #[tauri::command]
-pub fn save_connections(
+pub async fn save_connections(
     app: AppHandle,
     session: State<'_, Session>,
     connections: Connections,
     password: Option<String>,
 ) -> Result<(), AppError> {
     let pw = resolve_password(password, &session.password)?;
-    settings::save_connections(&settings_dir(&app)?, &connections, pw.expose_secret())
+    let dir = settings_dir(&app)?;
+    blocking(move || settings::save_connections(&dir, &connections, pw.expose_secret())).await
 }
 
 #[tauri::command]
