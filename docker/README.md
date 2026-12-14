@@ -1,0 +1,23 @@
+# Integration-test SQL Server pair
+
+Two SQL Server 2022 containers (amd64, emulated on Apple Silicon): a seeded
+source on `localhost,14331` and an empty destination on `localhost,14332`.
+Login `sa` / `DataExporter#2026`, trust the server certificate.
+
+One-time on the Mac: `dotnet tool install -g microsoft.sqlpackage`
+
+```sh
+docker compose -f docker/compose.yml up -d        # start both; the seed service runs once the source is healthy
+docker compose -f docker/compose.yml run --rm seed # re-seed the source (idempotent)
+docker compose -f docker/compose.yml down         # stop (add -v to drop data)
+
+export DX_SOURCE=localhost,14331 DX_DEST=localhost,14332 DX_PASSWORD='DataExporter#2026'
+cd src-tauri && cargo test -- --ignored
+```
+
+First start pulls ~1.5 GB and takes a minute or two under emulation.
+`SeedDb` holds Customer (1,000 rows, ids from 1000 step 3), `[Order Lines]` (5,000),
+AuditLog (2,000), Invoice (100; computed + rowversion), sequence `InvoiceNo`,
+trigger `trg_Customer_Audit`, linked server `REMOTE` (loopback to the source)
+with views `RemoteCustomers` / `RemoteCustomerCount`, proc `GetCustomer` and
+function `Fullname`.

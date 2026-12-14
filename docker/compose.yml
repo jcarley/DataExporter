@@ -1,0 +1,31 @@
+# Source ("test", seeded) on 14331, destination ("local", empty) on 14332.
+x-sql: &sql
+  image: mcr.microsoft.com/mssql/server:2022-latest
+  platform: linux/amd64 # emulated on Apple Silicon
+  environment:
+    ACCEPT_EULA: "Y"
+    MSSQL_SA_PASSWORD: "DataExporter#2026"
+  healthcheck:
+    test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' || exit 1"]
+    interval: 10s
+    timeout: 5s
+    retries: 30
+    start_period: 60s
+
+services:
+  source:
+    <<: *sql
+    ports: ["14331:1433"]
+  dest:
+    <<: *sql
+    ports: ["14332:1433"]
+  # One-shot: seeds the source once it is healthy, then exits. Re-run with
+  # `docker compose -f docker/compose.yml run --rm seed`.
+  seed:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    platform: linux/amd64
+    depends_on:
+      source: { condition: service_healthy }
+    volumes: ["./seed.sql:/seed.sql:ro"]
+    entrypoint: ["/opt/mssql-tools18/bin/sqlcmd", "-C", "-b", "-S", "source", "-U", "sa", "-P", "DataExporter#2026", "-i", "/seed.sql"]
+    restart: "no"
