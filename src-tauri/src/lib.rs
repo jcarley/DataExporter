@@ -1,3 +1,4 @@
+pub mod commands;
 pub mod db;
 pub mod error;
 pub mod guard;
@@ -11,6 +12,20 @@ pub mod sqlpackage;
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .manage(commands::Session::default())
+        .invoke_handler(tauri::generate_handler![
+            commands::check_sqlpackage,
+            commands::connections_exist,
+            commands::unlock_connections,
+            commands::save_connections,
+            commands::reset_connections,
+            commands::load_unticked,
+            commands::save_unticked,
+            commands::test_connection,
+            commands::list_tables,
+            commands::check_destination,
+            commands::start_refresh,
+        ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

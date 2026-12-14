@@ -1,0 +1,136 @@
+//! Tauri commands: thin wrappers over the backend modules. Args are camelCase on the JS side.
+
+use crate::error::AppError;
+use crate::model::{Connection, Connections, TableInfo};
+use crate::refresh::{self, RunSummary};
+use crate::{db, guard, settings, sqlpackage};
+use age::secrecy::{ExposeSecret, SecretString};
+use std::path::PathBuf;
+use std::sync::Mutex;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+/// The connections password, kept in memory for the session once the user has unlocked or saved.
+#[derive(Default)]
+pub struct Session {
+    pub password: Mutex<Option<SecretString>>,
+}
+
+fn machine_name() -> String {
+    std::env::var("COMPUTERNAME").unwrap_or_default()
+}
+
+fn settings_dir(app: &AppHandle) -> Result<PathBuf, AppError> {
+    app.path()
+        .home_dir()
+        .map(|h| h.join(".dataexporter"))
+        .map_err(|e| AppError::Internal { message: format!("find home folder: {e}") })
+}
+
+fn lock(session: &Session) -> std::sync::MutexGuard<'_, Option<SecretString>> {
+    session.password.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// A given password wins and is remembered; otherwise the session's; otherwise PasswordRequired.
+pub fn resolve_password(given: Option<String>, session: &Mutex<Option<SecretString>>) -> Result<SecretString, AppError> {
+    let mut slot = session.lock().unwrap_or_else(|p| p.into_inner());
+    match given {
+        Some(p) => {
+            let s = SecretString::from(p);
+            *slot = Some(s.clone());
+            Ok(s)
+        }
+        None => slot.clone().ok_or(AppError::PasswordRequired),
+    }
+}
+
+#[tauri::command]
+pub fn check_sqlpackage() -> Option<String> {
+    sqlpackage::locate().map(|p| p.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+pub fn connections_exist(app: AppHandle) -> Result<bool, AppError> {
+    Ok(settings::connections_exists(&settings_dir(&app)?))
+}
+
+#[tauri::command]
+pub fn unlock_connections(app: AppHandle, session: State<'_, Session>, password: String) -> Result<Connections, AppError> {
+    let c = settings::load_connections(&settings_dir(&app)?, &password)?;
+    *lock(&session) = Some(SecretString::from(password));
+    Ok(c)
+}
+
+#[tauri::command]
+pub fn save_connections(
+    app: AppHandle,
+    session: State<'_, Session>,
+    connections: Connections,
+    password: Option<String>,
+) -> Result<(), AppError> {
+    let pw = resolve_password(password, &session.password)?;
+    settings::save_connections(&settings_dir(&app)?, &connections, pw.expose_secret())
+}
+
+#[tauri::command]
+pub fn reset_connections(app: AppHandle, session: State<'_, Session>) -> Result<(), AppError> {
+    settings::delete_connections(&settings_dir(&app)?)?;
+    *lock(&session) = None;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn load_unticked(app: AppHandle, source: Connection) -> Result<Vec<String>, AppError> {
+    settings::load_unticked(&settings_dir(&app)?, &source)
+}
+
+#[tauri::command]
+pub fn save_unticked(app: AppHandle, source: Connection, unticked: Vec<String>) -> Result<(), AppError> {
+    settings::save_unticked(&settings_dir(&app)?, &source, &unticked)
+}
+
+#[tauri::command]
+pub async fn test_connection(connection: Connection) -> Result<(), AppError> {
+    db::test_connection(&connection).await
+}
+
+#[tauri::command]
+pub async fn list_tables(connection: Connection) -> Result<Vec<TableInfo>, AppError> {
+    db::list_tables(&connection).await
+}
+
+#[tauri::command]
+pub fn check_destination(source: Connection, destination: Connection) -> Result<(), AppError> {
+    guard::check_destination(&source, &destination, &machine_name())
+}
+
+#[tauri::command]
+pub async fn start_refresh(
+    app: AppHandle,
+    source: Connection,
+    destination: Connection,
+    tables: Vec<String>,
+) -> Result<RunSummary, AppError> {
+    let exe = sqlpackage::locate().ok_or(AppError::SqlpackageMissing)?;
+    refresh::run(&exe, &source, &destination, &tables, &machine_name(), |event| {
+        let _ = app.emit("refresh-progress", event);
+    })
+    .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_requires_password_first_time() {
+        let session = Mutex::new(None);
+        assert_eq!(resolve_password(None, &session).unwrap_err(), AppError::PasswordRequired);
+
+        let got = resolve_password(Some("x".into()), &session).unwrap();
+        assert_eq!(got.expose_secret(), "x");
+        assert_eq!(session.lock().unwrap().as_ref().unwrap().expose_secret(), "x");
+
+        let again = resolve_password(None, &session).unwrap();
+        assert_eq!(again.expose_secret(), "x");
+    }
+}
