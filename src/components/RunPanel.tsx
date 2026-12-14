@@ -1,0 +1,128 @@
+import { CircleAlert, CircleCheck, CircleDashed, Loader } from "lucide-react";
+import { useExporterStore } from "../stores/exporterStore";
+import type { RefreshEvent, Step } from "../lib/exporterClient";
+
+const STEPS: { step: Step; label: string }[] = [
+  { step: "extract", label: "Extract schema" },
+  { step: "drop", label: "Prepare database" },
+  { step: "schema", label: "Create objects" },
+  { step: "data", label: "Copy data" },
+  { step: "sequences", label: "Update sequences" },
+];
+const LABELS: Record<string, string> = { ...Object.fromEntries(STEPS.map((s) => [s.step, s.label])), cleanup: "Clean up" };
+const n = (v: number) => v.toLocaleString("en-US");
+
+function lastOf(events: RefreshEvent[], match: (e: RefreshEvent) => boolean) {
+  return [...events].reverse().find(match);
+}
+function last<K extends RefreshEvent["kind"]>(events: RefreshEvent[], kind: K) {
+  return lastOf(events, (e) => e.kind === kind) as Extract<RefreshEvent, { kind: K }> | undefined;
+}
+
+export default function RunPanel() {
+  const { status, events, summary, error } = useExporterStore((s) => s.run);
+  if (status === "idle") return null;
+
+  const current = last(events, "step")?.step;
+  const currentIdx = STEPS.findIndex((s) => s.step === current);
+  const schema = last(events, "schemaProgress");
+  const table = last(events, "tableStarted");
+  const rows = table && lastOf(events, (e) => e.kind === "tableRows" && e.table === table.table);
+  const rowsDone = rows && rows.kind === "tableRows" ? rows.rows : 0;
+
+  return (
+    <section aria-label="Refresh progress" className="rounded-xl border border-border bg-paper p-4">
+      <ol className="space-y-2 text-sm">
+        {STEPS.map(({ step, label }, i) => {
+          const state = status === "done" || i < currentIdx ? "Done" : i === currentIdx ? "In progress" : "Waiting";
+          const Icon = state === "Done" ? CircleCheck : state === "In progress" ? Loader : CircleDashed;
+          const progress =
+            step === "schema" && schema
+              ? `${n(schema.done)} / ${n(schema.total)}`
+              : step === "data" && table
+                ? `${n(table.index)} / ${n(table.total)} tables`
+                : null;
+          return (
+            <li key={step} className="flex items-center gap-2 text-ink">
+              <Icon aria-hidden="true" className={`size-4 shrink-0 ${state === "Done" ? "text-success" : "text-muted"}`} />
+              <span className="flex-1">
+                {progress ? `${label} ` : label}
+                {progress && <span className="font-mono text-muted">{progress}</span>}
+              </span>
+              <span className="text-muted">{state}</span>
+            </li>
+          );
+        })}
+      </ol>
+      {status === "running" && table && current === "data" && (
+        <p className="mt-3 text-sm text-muted">
+          <span className="font-mono text-ink">{table.table}</span>{" "}
+          <span className="font-mono">
+            {n(rowsDone)} / {n(table.rowCount)} rows
+          </span>
+        </p>
+      )}
+      {status === "done" && summary && (
+        <div className="mt-4 space-y-3 border-t border-border pt-4 text-sm">
+          <p className="flex items-center gap-1.5 font-semibold text-success">
+            <CircleCheck aria-hidden="true" className="size-4 shrink-0" />
+            Refresh complete
+          </p>
+          <p className="text-ink">{`${summary.tablesCopied} tables, ${summary.rowsCopied} rows copied`}</p>
+          {error && (
+            <p className="flex items-center gap-1.5 text-warning">
+              <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
+              {`Your settings couldn't be saved: ${"message" in error ? error.message : "Try again."}`}
+            </p>
+          )}
+          {summary.skipped.length > 0 && (
+            <div className="rounded-lg bg-warning-soft p-3 text-warning">
+              <p className="flex items-center gap-1.5 font-semibold">
+                <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
+                {`${summary.skipped.length} objects couldn't be created and were skipped`}
+              </p>
+              <ul className="mt-2 space-y-1">
+                {summary.skipped.map((o) => (
+                  <li key={o.object}>
+                    <span className="font-mono">{o.object}</span> <span className="block">{o.error}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {summary.tablesSkipped.length > 0 && (
+            <div className="rounded-lg bg-warning-soft p-3 text-warning">
+              <p className="flex items-center gap-1.5 font-semibold">
+                <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
+                Data not copied because the table couldn't be created
+              </p>
+              <ul className="mt-2 space-y-1 font-mono">
+                {summary.tablesSkipped.map((t) => (
+                  <li key={t}>{t}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+      {status === "failed" && error && (
+        <div role="alert" className="mt-4 space-y-2 border-t border-border pt-4 text-sm">
+          <p className="flex items-center gap-1.5 font-semibold text-danger">
+            <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
+            {error.kind === "refresh_failed"
+              ? `Refresh failed during ${LABELS[error.step] ?? error.step}`
+              : "Refresh failed"}
+          </p>
+          {error.kind === "refresh_failed" && error.table && <p className="font-mono text-ink">{error.table}</p>}
+          {"message" in error && <p className="text-ink">{error.message}</p>}
+          {error.kind === "refresh_failed" && error.output && (
+            <details>
+              <summary className="cursor-pointer text-primary">Show output</summary>
+              <pre className="mt-2 overflow-auto rounded-lg bg-fog p-3 font-mono text-code text-ink">{error.output}</pre>
+            </details>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

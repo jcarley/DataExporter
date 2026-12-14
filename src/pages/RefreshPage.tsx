@@ -1,5 +1,11 @@
 import { Button } from "flowbite-react";
-import { useEffect } from "react";
+import { CircleAlert } from "lucide-react";
+import { useEffect, useState } from "react";
+import RunPanel from "../components/RunPanel";
+import ConfirmDropDialog from "../components/dialogs/ConfirmDropDialog";
+import SetPasswordDialog from "../components/dialogs/SetPasswordDialog";
+import { checkDestination } from "../lib/exporterClient";
+import { toAppError } from "../lib/ipc";
 import ConnectionCard from "../components/ConnectionCard";
 import PageHeader from "../components/PageHeader";
 import SqlpackageDialog from "../components/dialogs/SqlpackageDialog";
@@ -12,6 +18,31 @@ export default function RefreshPage() {
   const startup = useExporterStore((s) => s.startup);
   const failed = useExporterStore((s) => s.startupError !== undefined && s.sqlpackage !== "missing");
   const { source, destination, setSource, setDestination, loadTables } = useExporterStore();
+  const refresh = useExporterStore((s) => s.refresh);
+  const running = useExporterStore((s) => s.run.status === "running");
+  const [confirming, setConfirming] = useState(false);
+  const [blocked, setBlocked] = useState<string | null>(null);
+  const incomplete = !source.server || !source.database || !destination.server || !destination.database;
+
+  const start = async () => {
+    setBlocked(null);
+    try {
+      await checkDestination(source, destination);
+      setConfirming(true);
+    } catch (e) {
+      const err = toAppError(e);
+      setBlocked(
+        err.kind === "destination_not_local"
+          ? "The destination must be a SQL Server on this computer."
+          : err.kind === "destination_is_source"
+            ? "The destination can't be the same database as the source."
+            : "message" in err && err.message
+              ? err.message
+              : "Something went wrong. Try again.",
+      );
+    }
+  };
+
   useEffect(() => {
     void startup();
   }, [startup]);
@@ -21,7 +52,18 @@ export default function RefreshPage() {
       <PageHeader
         title="Refresh local database"
         description="Rebuild your local database from the test server."
+        actions={
+          <Button onClick={() => void start()} disabled={running || incomplete}>
+            Refresh local database
+          </Button>
+        }
       />
+      {blocked && (
+        <p role="alert" className="mt-4 flex items-center gap-1.5 text-sm text-danger">
+          <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
+          {blocked}
+        </p>
+      )}
       {failed && (
         <div className="mt-4 flex items-center gap-3">
           <StartupError />
@@ -37,6 +79,18 @@ export default function RefreshPage() {
       <div className="mt-4">
         <TableList />
       </div>
+      <div className="mt-4">
+        <RunPanel />
+      </div>
+      <ConfirmDropDialog
+        open={confirming}
+        onCancel={() => setConfirming(false)}
+        onConfirm={() => {
+          setConfirming(false);
+          void refresh();
+        }}
+      />
+      <SetPasswordDialog />
       <SqlpackageDialog />
       <UnlockDialog />
     </>
