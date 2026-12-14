@@ -25,7 +25,7 @@ serde_json = "1"
 thiserror = "2"
 age = "0.11"
 tokio = { version = "1", features = ["process", "fs", "macros", "rt-multi-thread", "net"] }
-tiberius = { version = "0.12", default-features = false, features = ["tds73", "winauth", "rustls", "sql-browser-tokio"] }
+tiberius = { version = "0.13", default-features = false, features = ["tds73", "winauth", "rustls", "sql-browser-tokio"] }
 tokio-util = { version = "0.7", features = ["compat"] }
 futures-util = "0.3"
 
