@@ -269,3 +269,47 @@ async fn refresh_refuses_source_as_dest() {
     assert_eq!(refresh_with(&source(), &SELECTED).await, Err(AppError::DestinationIsSource));
     assert_eq!(scalar(&source(), "master", "SELECT CAST(COUNT(*) AS bigint) FROM sys.databases WHERE name = 'SeedDb'").await, 1);
 }
+
+// Spike result: tiberius 0.13 implements `IntoSql` for `ColumnData` (column_data.rs), so a source
+// `Row::into_iter()` value binds as a parameter unconverted; no `to_param` is needed. A String over
+// 4000 chars is declared nvarchar(max), Binary is varbinary(max), Xml is xml (column_data.rs type_name).
+#[tokio::test]
+#[ignore]
+async fn insert_parameters_round_trip_large_values() {
+    let (src, dst) = (source(), dest());
+    exec(&dst, "SeedLocal", "DROP TABLE IF EXISTS dbo.ParamProbe").await;
+    exec(&dst, "SeedLocal", "CREATE TABLE dbo.ParamProbe (Id int, N nvarchar(max), V varchar(max), B varbinary(max), X xml)").await;
+    let mut s = db::connect(&src, "SeedDb").await.unwrap();
+    let row = s
+        .simple_query(r#"SELECT 1, REPLICATE(CAST(N'é' AS nvarchar(max)), 100000), REPLICATE(CAST('a' AS varchar(max)), 200000), CAST(REPLICATE(CAST('b' AS varchar(max)), 150000) AS varbinary(max)), CAST(N'<?xml version="1.0" encoding="utf-16"?><r a="ü">x</r>' AS nvarchar(max))"#)
+        .await
+        .unwrap()
+        .into_row()
+        .await
+        .unwrap()
+        .unwrap();
+    let mut d = db::connect(&dst, "SeedLocal").await.unwrap();
+    let mut q = tiberius::Query::new("INSERT dbo.ParamProbe VALUES (@P1, @P2, @P3, @P4, @P5)");
+    for v in row {
+        q.bind(v);
+    }
+    q.execute(&mut d).await.unwrap();
+
+    let sizes = "SELECT CAST(DATALENGTH(N) AS bigint) FROM dbo.ParamProbe";
+    assert_eq!(scalar(&dst, "SeedLocal", sizes).await, 200000);
+    assert_eq!(scalar(&dst, "SeedLocal", "SELECT CAST(DATALENGTH(V) AS bigint) FROM dbo.ParamProbe").await, 200000);
+    assert_eq!(scalar(&dst, "SeedLocal", "SELECT CAST(DATALENGTH(B) AS bigint) FROM dbo.ParamProbe").await, 150000);
+    let hash = |t: &str| format!("SELECT CONVERT(varchar(70), HASHBYTES('SHA2_256', {t}), 1)");
+    for (col, expr) in [
+        ("N", "REPLICATE(CAST(N'é' AS nvarchar(max)), 100000)"),
+        ("V", "REPLICATE(CAST('a' AS varchar(max)), 200000)"),
+        ("B", "CAST(REPLICATE(CAST('b' AS varchar(max)), 150000) AS varbinary(max))"),
+    ] {
+        let want = strings(&src, "SeedDb", &hash(expr)).await;
+        let got = strings(&dst, "SeedLocal", &format!("{} FROM dbo.ParamProbe", hash(col))).await;
+        assert_eq!(got, want, "hash of {col}");
+    }
+    let x = strings(&dst, "SeedLocal", "SELECT CAST(X AS nvarchar(max)) FROM dbo.ParamProbe").await;
+    assert_eq!(x, vec!["<r a=\"ü\">x</r>".to_string()]);
+    exec(&dst, "SeedLocal", "DROP TABLE IF EXISTS dbo.ParamProbe").await;
+}
