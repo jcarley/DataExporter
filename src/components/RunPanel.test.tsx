@@ -70,4 +70,24 @@ describe("RunPanel", () => {
     expect(screen.getByText("bcp exited 1")).toBeVisible();
     expect(screen.getByText(/line one/)).toBeInTheDocument();
   });
+
+  it("all shown steps are Done during cleanup", () => {
+    set({ status: "running", events: [{ kind: "step", step: "sequences" }, { kind: "step", step: "cleanup" }] });
+    render(<RunPanel />);
+    for (const li of screen.getAllByRole("listitem")) expect(li).toHaveTextContent("Done");
+  });
+
+  it("failed step shows Failed and later steps stay Waiting", () => {
+    set({
+      status: "failed",
+      events: [{ kind: "step", step: "extract" }, { kind: "step", step: "drop" }, { kind: "step", step: "schema" }],
+      error: { kind: "refresh_failed", step: "schema", table: null, message: "x", output: null },
+    });
+    render(<RunPanel />);
+    const items = screen.getAllByRole("listitem");
+    expect(items[1]).toHaveTextContent("Done");
+    expect(items[2]).toHaveTextContent("Failed");
+    expect(items[3]).toHaveTextContent("Waiting");
+    expect(screen.queryByText("In progress")).toBeNull();
+  });
 });

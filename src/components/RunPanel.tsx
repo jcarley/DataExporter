@@ -24,7 +24,8 @@ export default function RunPanel() {
   if (status === "idle") return null;
 
   const current = last(events, "step")?.step;
-  const currentIdx = STEPS.findIndex((s) => s.step === current);
+  // Cleanup follows the last shown step, so every shown step counts as done.
+  const currentIdx = current === "cleanup" ? STEPS.length : STEPS.findIndex((s) => s.step === current);
   const schema = last(events, "schemaProgress");
   const table = last(events, "tableStarted");
   const rows = table && lastOf(events, (e) => e.kind === "tableRows" && e.table === table.table);
@@ -34,8 +35,15 @@ export default function RunPanel() {
     <section aria-label="Refresh progress" className="rounded-xl border border-border bg-paper p-4">
       <ol className="space-y-2 text-sm">
         {STEPS.map(({ step, label }, i) => {
-          const state = status === "done" || i < currentIdx ? "Done" : i === currentIdx ? "In progress" : "Waiting";
-          const Icon = state === "Done" ? CircleCheck : state === "In progress" ? Loader : CircleDashed;
+          const state =
+            status === "done" || i < currentIdx
+              ? "Done"
+              : i === currentIdx
+                ? status === "failed"
+                  ? "Failed"
+                  : "In progress"
+                : "Waiting";
+          const Icon = { Done: CircleCheck, Failed: CircleAlert, "In progress": Loader, Waiting: CircleDashed }[state];
           const progress =
             step === "schema" && schema
               ? `${n(schema.done)} / ${n(schema.total)}`
@@ -44,7 +52,7 @@ export default function RunPanel() {
                 : null;
           return (
             <li key={step} className="flex items-center gap-2 text-ink">
-              <Icon aria-hidden="true" className={`size-4 shrink-0 ${state === "Done" ? "text-success" : "text-muted"}`} />
+              <Icon aria-hidden="true" className={`size-4 shrink-0 ${state === "Done" ? "text-success" : state === "Failed" ? "text-danger" : "text-muted"}`} />
               <span className="flex-1">
                 {progress ? `${label} ` : label}
                 {progress && <span className="font-mono text-muted">{progress}</span>}
