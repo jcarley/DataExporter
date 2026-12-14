@@ -25,7 +25,6 @@ dist-ssr
 
 # Flowbite generated
 .flowbite-react/class-list.json
-.flowbite-react/init.tsx
 
 # SDD scratch
 .superpowers/
