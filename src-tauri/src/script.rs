@@ -18,14 +18,16 @@ pub fn split(script: &str) -> Vec<Batch> {
 
     for line in script.lines() {
         let t = line.trim();
-        if t.starts_with(':') {
-            if let Some(rest) = strip_ci(t, ":setvar") {
-                let rest = rest.trim();
-                let (name, val) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-                let val = val.trim();
-                let val = val.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(val);
-                vars.insert(name.to_string(), val.to_string());
-            }
+        // Only the SQLCMD commands sqlpackage emits; any other `:` line is SQL (e.g. inside a comment).
+        if let Some(rest) = strip_ci(t, ":setvar ") {
+            let rest = rest.trim();
+            let (name, val) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+            let val = val.trim();
+            let val = val.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(val);
+            vars.insert(name.to_string(), val.to_string());
+            continue;
+        }
+        if strip_ci(t, ":on error").is_some() {
             continue;
         }
         if is_go(t) {
@@ -111,6 +113,13 @@ mod tests {
         let v = b.iter().find(|b| b.sql.starts_with("CREATE VIEW")).unwrap();
         assert_eq!(v.object.as_deref(), Some("View [dbo].[V]"));
         assert_eq!(b.last().unwrap().object, None);
+    }
+
+    #[test]
+    fn split_keeps_colon_lines_that_are_not_sqlcmd_commands() {
+        let b = split(":setvar X \"v\"\n:On Error exit\nCREATE PROCEDURE dbo.P AS\n/*\n:keep me\n*/\nSELECT '$(X)';\nGO\n");
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].sql, "CREATE PROCEDURE dbo.P AS\n/*\n:keep me\n*/\nSELECT 'v';");
     }
 
     #[test]
