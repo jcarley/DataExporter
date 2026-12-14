@@ -155,10 +155,7 @@ async fn run_script(dst: &mut Client, batches: &[Batch], emit: &impl Fn(RefreshE
     let mut skipped = Vec::new();
     let total = batches.len();
     for (i, b) in batches.iter().enumerate() {
-        // We are already connected to the new database; NOEXEC only guards against non-SQLCMD hosts.
-        let switch_only = b.sql.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("USE "))
-            || b.sql.to_ascii_uppercase().contains("NOEXEC");
-        if !switch_only {
+        if !is_sqlcmd_control(b) {
             let res = match dst.simple_query(b.sql.as_str()).await {
                 Ok(stream) => stream.into_results().await.map(drop),
                 Err(e) => Err(e),
@@ -171,6 +168,18 @@ async fn run_script(dst: &mut Client, batches: &[Batch], emit: &impl Fn(RefreshE
         emit(RefreshEvent::SchemaProgress { done: i + 1, total });
     }
     skipped
+}
+
+/// sqlpackage's own `USE` and SQLCMD-mode-check batches: we are already connected to the new database
+/// and run the script ourselves. Never true for a named object, so no object is dropped unlisted.
+fn is_sqlcmd_control(b: &Batch) -> bool {
+    let sql = b.sql.trim();
+    let upper = sql.to_ascii_uppercase();
+    // `$(__IsSqlCmdEnabled)` is already substituted by `split`, so match the check's fixed message instead.
+    b.object.is_none()
+        && (upper.starts_with("USE ")
+            || matches!(upper.as_str(), "SET NOEXEC ON;" | "SET NOEXEC OFF;")
+            || (upper.contains("SET NOEXEC ON") && sql.contains("SQLCMD mode must be enabled to successfully execute this script.")))
 }
 
 async fn exists(c: &mut Client, quoted: &str, kind: &str) -> tiberius::Result<bool> {
@@ -241,4 +250,30 @@ async fn restart_sequences(src: &mut Client, dst: &mut Client) -> tiberius::Resu
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn batch(sql: &str, object: Option<&str>) -> Batch {
+        Batch { sql: sql.into(), object: object.map(Into::into) }
+    }
+
+    #[test]
+    fn sqlcmd_control_batches_are_skipped() {
+        let check = "IF N'True' NOT LIKE N'True'\n    BEGIN\n        PRINT N'SQLCMD mode must be enabled to successfully execute this script.';\n        SET NOEXEC ON;\n    END";
+        assert!(is_sqlcmd_control(&batch(check, None)));
+        assert!(is_sqlcmd_control(&batch("USE [SeedLocal];", None)));
+        assert!(is_sqlcmd_control(&batch("  SET NOEXEC OFF;  ", None)));
+    }
+
+    #[test]
+    fn object_batches_always_run() {
+        let proc = "CREATE PROCEDURE dbo.Admin AS\n  SET NOEXEC ON;\n  SELECT 1;";
+        assert!(!is_sqlcmd_control(&batch(proc, Some("Procedure [dbo].[Admin]"))));
+        assert!(!is_sqlcmd_control(&batch(proc, None)));
+        assert!(!is_sqlcmd_control(&batch("SET NOEXEC ON;", Some("Procedure [dbo].[X]"))));
+        assert!(!is_sqlcmd_control(&batch("USE [Other];", Some("Procedure [dbo].[X]"))));
+    }
 }
