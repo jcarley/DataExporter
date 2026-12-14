@@ -1,0 +1,32 @@
+# Verification checklist
+
+Tick each item. Part 1 runs on the Mac with Docker; part 2 on the Windows laptop before the team uses the app. Setup for the containers: `docker/README.md`.
+
+## 1. GUI end-to-end on the Mac (Docker)
+
+- [ ] Start the containers (`docker compose -f docker/compose.yml up -d`) and run `npm run tauri dev`.
+- [ ] Source: server `localhost,14331`, database `SeedDb`. Destination: `localhost,14332`, database `SeedLocal`. SQL auth on both, user `sa`, the password from `docker/README.md`, "Trust server certificate" ticked.
+- [ ] Untick `dbo.AuditLog`.
+- [ ] Refresh, typing `SeedLocal` to confirm. It finishes, and the summary lists `View [dbo].[RemoteCustomers]`, `View [dbo].[RemoteCustomerCount]` and `Procedure [dbo].[RemoteCustomerProc]` as skipped.
+- [ ] Set a password when asked. Restart the app, unlock: connection fields and the AuditLog untick are restored.
+- [ ] Restart, choose Start fresh (confirm), re-enter the source: the AuditLog untick is still restored.
+
+## 2. Windows laptop
+
+- [ ] `npm install`, then `npm run tauri build`. Install/run the built app.
+- [ ] sqlpackage not installed: the blocking dialog appears. Install via `dotnet tool install -g microsoft.sqlpackage`, select Check again: the dialog clears.
+- [ ] Uninstall that, repeat with the MSI install from Microsoft's sqlpackage download page (found under `C:\Program Files\Microsoft SQL Server\<170|160|150>\DAC\bin\`).
+- [ ] Windows auth to the local default instance: Test connection succeeds.
+- [ ] Windows auth to a named instance (`.\NAME` or `machine\NAME`): Test connection succeeds.
+- [ ] SQL login to the test server: Test connection succeeds.
+- [ ] Refresh from the real test database into local. Objects that can't be created (linked-server views/procs) are listed as skipped. Spot-check row counts of a few tables against test.
+- [ ] Guard: set the destination to the test server. The refresh is refused.
+- [ ] Restart, unlock with the password; Start fresh; table selections are kept.
+
+## Things to watch on Windows
+
+No fixes planned, just look:
+
+- A console window flashing when sqlpackage runs.
+- Connecting to the test server by IP address needs "Trust server certificate" ticked (certificate IP names aren't validated).
+- "Test connection" against an unreachable host can take a minute or two to fail (no connect timeout yet).

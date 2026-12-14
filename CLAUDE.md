@@ -8,9 +8,9 @@ Export the DDL and data for every artifact in a SQL Server database (tables, vie
 
 ## Project state
 
-Freshly scaffolded Tauri 2 + React 19 + TypeScript (Vite) desktop app. The only code is still the template's `greet` example; no data-export logic exists yet. No lockfile or `node_modules` yet — run `npm install` first.
+Working Tauri 2 + React 19 app: refreshes a local SQL Server database from a test server (sqlpackage extracts the schema, the app runs the generated script batch by batch and lists skipped objects, tiberius bulk-copies data keeping identity values, sequences are restarted). Connections are saved encrypted in `~/.dataexporter/connections.enc`; table selections in plain `selections.json`. Design: `docs/superpowers/specs/2026-12-14-local-refresh-design.md`. Windows-only paths are verified by hand with `docs/windows-checklist.md`.
 
-The frontend stack and design below are the **target**, carried over from the sibling project `../hideaway`. Most of it is not installed yet. When unsure how something should be wired, check how hideaway does it (`package.json`, `vite.config.ts`, `vitest.config.ts`, `src/index.css`, `src/theme/`, `src/test/`), but do not copy its `.claude/` folder or its feature workflow; this project plans and specs work differently.
+The frontend stack and design below are carried over from the sibling project `../hideaway`. When unsure how something should be wired, check how hideaway does it (`package.json`, `vite.config.ts`, `vitest.config.ts`, `src/index.css`, `src/theme/`, `src/test/`), but do not copy its `.claude/` folder or its feature workflow; this project plans and specs work differently.
 
 ## Commands
 
@@ -26,14 +26,17 @@ cargo check
 cargo clippy
 cargo test
 cargo test <test_name>      # single test
+
+# Integration tests (need the Docker SQL Servers and sqlpackage; see docker/README.md)
+DX_SOURCE=localhost,14331 DX_DEST=localhost,14332 DX_PASSWORD=<pw> cargo test --test integration -- --ignored --test-threads=1
 ```
 
-No JS test runner or linter is configured yet. Once Vitest is added (as in hideaway), the commands are `npm test` (`vitest run`) and `npm run test:watch`.
+Frontend tests: `npm test` (`vitest run`) and `npm run test:watch`. No linter is configured.
 
 ## Architecture
 
 - `src/` — React frontend. Calls Rust via `invoke("<command>", { args })` from `@tauri-apps/api/core`.
-- `src-tauri/src/lib.rs` — all Rust logic lives here (crate `dataexporter_lib`). New backend commands are `#[tauri::command]` fns that must be registered in `tauri::generate_handler![...]` inside `run()`. `main.rs` only calls `run()`; keep it that way (mobile entry point depends on it).
+- `src-tauri/src/lib.rs` — declares the modules (error, model, guard, settings, sqlpackage, script, db, refresh, commands) and `run()`. Backend commands are `#[tauri::command]` fns in `commands.rs`, registered in `tauri::generate_handler![...]` inside `run()`. `main.rs` only calls `run()`; keep it that way (mobile entry point depends on it).
 - `src-tauri/capabilities/default.json` — permissions granted to the `main` window. Adding a Tauri plugin (fs, dialog, etc.) requires: the Cargo crate, the npm package, `.plugin(...)` in `run()`, and its permission here.
 - `src-tauri/tauri.conf.json` — app identifier `com.compeer.dataexporter`; dev URL is fixed at port 1420 (`strictPort`), so a port conflict fails `tauri dev` rather than picking another port.
 - Rust edition 2024; release profile uses LTO, `panic = "abort"`, and strip.
@@ -51,7 +54,7 @@ Match hideaway's choices and versions unless there is a reason not to:
 - **Fonts:** Geist and Geist Mono, bundled via `@fontsource-variable/geist` and `@fontsource-variable/geist-mono` (a strict CSP blocks Google Fonts).
 - **Tests:** Vitest + Testing Library (`@testing-library/react`, `user-event`, `jest-dom`) on jsdom. Keep `vitest.config.ts` separate from `vite.config.ts` so tests run without the Flowbite plugin (it writes files), Tailwind or Tauri dev-server settings.
 - **IPC seam:** put every `invoke` call in a small client module under `src/lib/` so tests can mock one module instead of Tauri.
-- **CSP:** `security.csp` is currently `null`. Target hideaway's strict policy (`script-src 'self'`, `style-src 'self'`, `connect-src ipc: http://ipc.localhost`, no `unsafe-eval`), with a `devCsp` that adds `'unsafe-inline'` and `ws://localhost:1420` for Vite HMR. So: no inline scripts and no `style` attributes in components.
+- **CSP:** Follow hideaway's strict policy (`script-src 'self'`, `style-src 'self'`, `connect-src ipc: http://ipc.localhost`, no `unsafe-eval`), with a `devCsp` that adds `'unsafe-inline'` and `ws://localhost:1420` for Vite HMR. So: no inline scripts and no `style` attributes in components.
 
 ## User interface design
 
