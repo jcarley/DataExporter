@@ -390,6 +390,139 @@ async fn refresh_refuses_source_as_dest() {
     assert_eq!(scalar(&source(), "master", "SELECT CAST(COUNT(*) AS bigint) FROM sys.databases WHERE name = 'SeedDb'").await, 1);
 }
 
+#[tokio::test]
+#[ignore]
+async fn refresh_refuses_source_as_dest_under_another_name() {
+    // "127.1" reaches this machine, but the name check can't tell.
+    let mut src = source();
+    src.server = src.server.replace("localhost", "127.1");
+    assert_eq!(dataexporter_lib::guard::check_destination(&src, &source(), ""), Ok(()));
+    let (r, _) = refresh_from(&src, &source(), &["dbo.Customer"]).await;
+    assert_eq!(r, Err(AppError::DestinationIsSource));
+    assert_eq!(scalar(&source(), "SeedDb", "SELECT CAST(COUNT(*) AS bigint) FROM dbo.Customer").await, 1000);
+}
+
+#[tokio::test]
+#[ignore]
+async fn refresh_rejects_temporal_tables_before_dropping() {
+    refresh_seed().await;
+    let drop = "IF OBJECT_ID('dbo.Versioned') IS NOT NULL BEGIN ALTER TABLE dbo.Versioned SET (SYSTEM_VERSIONING = OFF); DROP TABLE dbo.Versioned; DROP TABLE dbo.VersionedHistory; END";
+    exec(&source(), "SeedDb", drop).await;
+    exec(&source(), "SeedDb", "CREATE TABLE dbo.Versioned (Id int PRIMARY KEY, F datetime2 GENERATED ALWAYS AS ROW START NOT NULL, T datetime2 GENERATED ALWAYS AS ROW END NOT NULL, \
+        PERIOD FOR SYSTEM_TIME (F, T)) WITH (SYSTEM_VERSIONING = ON (HISTORY_TABLE = dbo.VersionedHistory)); INSERT dbo.Versioned (Id) VALUES (1)").await;
+    exec(&source(), "SeedDb", "UPDATE dbo.Versioned SET Id = 2").await;
+    let mut got = Vec::new();
+    for table in ["dbo.Versioned", "dbo.VersionedHistory"] {
+        got.push(refresh_with(&dest(), &[table]).await.0);
+    }
+    exec(&source(), "SeedDb", drop).await;
+    for (r, kind) in got.into_iter().zip(["system-versioned temporal table", "temporal history table"]) {
+        match r {
+            Err(AppError::RefreshFailed { message, .. }) => assert_eq!(message, format!("This kind of table isn't supported yet: {kind}.")),
+            other => panic!("{kind}: {other:?}"),
+        }
+    }
+    assert_eq!(local("SELECT CAST(COUNT(*) AS bigint) FROM dbo.Customer").await, 1000, "the destination was dropped");
+}
+
+#[tokio::test]
+#[ignore]
+async fn refresh_copies_utf8_varchar_exactly() {
+    let s = refresh_with(&dest(), &["dbo.Utf8Latin", "dbo.Utf8LatinXml"]).await.0.unwrap();
+    assert_eq!(s.tables_row_by_row, ["dbo.Utf8LatinXml"], "{s:?}");
+    for table in ["dbo.Utf8Latin", "dbo.Utf8LatinXml"] {
+        for col in ["V", "C"] {
+            same_on_both(&hash_lines(table, &format!("CONVERT(varbinary(max), {col})"))).await;
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn refresh_keeps_triggers_and_constraints_as_on_source() {
+    // Bulk, xml insert, over-64-KB fallback, and one table that isn't copied. The triggers fail if they ever fire.
+    let tables = ["dbo.TrgBulk", "dbo.TrgXml", "dbo.TrgBig", "dbo.TrgNotCopied"];
+    let drop: String = tables.iter().map(|t| format!("DROP TABLE IF EXISTS {t};")).collect();
+    exec(&source(), "SeedDb", &drop).await;
+    for t in tables {
+        let n = &t[4..];
+        let (ty, big) = if n == "TrgXml" { ("xml", "N'<a/>'") } else { ("nvarchar(max)", if n == "TrgBig" { "REPLICATE(CAST(N'z' AS nvarchar(max)), 100000)" } else { "N'x'" }) };
+        exec(&source(), "SeedDb", &format!(
+            "CREATE TABLE {t} (Id int PRIMARY KEY, V int, Body {ty}, CONSTRAINT CK_{n}_Off CHECK (V > 10), CONSTRAINT CK_{n}_On CHECK (V < 10)); \
+             ALTER TABLE {t} NOCHECK CONSTRAINT CK_{n}_Off; \
+             INSERT {t} VALUES (1, 1, NULL), (2, 2, {big}); \
+             EXEC('CREATE TRIGGER dbo.{n}_On ON {t} AFTER INSERT, DELETE AS THROW 50000, ''trigger fired'', 1'); \
+             EXEC('CREATE TRIGGER dbo.{n}_Off ON {t} AFTER INSERT, DELETE AS THROW 50000, ''trigger fired'', 1'); \
+             DISABLE TRIGGER dbo.{n}_Off ON {t};"
+        )).await;
+    }
+    let state = "SELECT CONCAT(name, ' disabled=', is_disabled) FROM (SELECT name, is_disabled FROM sys.triggers WHERE name LIKE 'Trg%' \
+        UNION ALL SELECT name, is_disabled FROM sys.check_constraints WHERE name LIKE 'CK[_]Trg%') x ORDER BY name";
+    let want = strings(&source(), "SeedDb", state).await;
+    let r = refresh_with(&dest(), &tables[..3]).await.0;
+    exec(&source(), "SeedDb", &drop).await;
+    let s = r.unwrap();
+    assert_eq!((s.rows_copied, s.tables_row_by_row), (6, vec!["dbo.TrgXml".to_string(), "dbo.TrgBig".to_string()]));
+    assert_eq!(want.iter().filter(|l| l.ends_with("=1")).count(), 8, "{want:?}");
+    assert_eq!(strings(&dest(), "SeedLocal", state).await, want);
+}
+
+#[tokio::test]
+#[ignore]
+async fn refresh_copies_child_table_without_its_parent() {
+    let s = refresh_with(&dest(), &["dbo.Order Lines"]).await.0.unwrap();
+    assert_eq!(s.rows_copied, 5000);
+    assert_eq!(local("SELECT CAST(COUNT(*) AS bigint) FROM dbo.Customer").await, 0);
+}
+
+#[tokio::test]
+#[ignore]
+async fn refresh_replaces_half_characters_instead_of_failing() {
+    let drop = "DROP TABLE IF EXISTS dbo.HalfEmoji, dbo.HalfEmojiXml";
+    exec(&source(), "SeedDb", drop).await;
+    // 0x3DD8 is the first half of an emoji: 'a', the half, 'b'.
+    exec(&source(), "SeedDb", "CREATE TABLE dbo.HalfEmoji (Id int PRIMARY KEY, S nvarchar(10), M nvarchar(max)); \
+        INSERT dbo.HalfEmoji VALUES (1, CAST(0x61003DD86200 AS nvarchar(10)), CAST(0x61003DD86200 AS nvarchar(max))); \
+        SELECT *, CAST(N'<a/>' AS xml) AS X INTO dbo.HalfEmojiXml FROM dbo.HalfEmoji").await;
+    let bytes = |t: &str| format!("SELECT CONCAT(CONVERT(varchar(50), CAST(S AS varbinary(20)), 1), ' ', CONVERT(varchar(50), CAST(M AS varbinary(20)), 1)) FROM {t}");
+    let before = strings(&source(), "SeedDb", &bytes("dbo.HalfEmoji")).await;
+    let r = refresh_with(&dest(), &["dbo.HalfEmoji", "dbo.HalfEmojiXml"]).await.0;
+    exec(&source(), "SeedDb", drop).await;
+    assert_eq!(before, ["0x61003DD86200 0x61003DD86200"]);
+    r.unwrap();
+    for t in ["dbo.HalfEmoji", "dbo.HalfEmojiXml"] {
+        // U+FFFD, the replacement character.
+        assert_eq!(strings(&dest(), "SeedLocal", &bytes(t)).await, ["0x6100FDFF6200 0x6100FDFF6200"], "{t}");
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn refresh_works_with_spaces_around_the_password() {
+    let drop = "IF SUSER_ID('dx_space') IS NOT NULL DROP LOGIN dx_space";
+    exec(&source(), "master", drop).await;
+    exec(&source(), "master", "CREATE LOGIN dx_space WITH PASSWORD = ' Spaced#2026 '; ALTER SERVER ROLE sysadmin ADD MEMBER dx_space").await;
+    let mut src = source();
+    (src.username, src.password) = (Some("dx_space".into()), Some(" Spaced#2026 ".into()));
+    let r = refresh_from(&src, &dest(), &["dbo.Customer"]).await.0;
+    exec(&source(), "master", drop).await;
+    assert_eq!(r.unwrap().rows_copied, 1000);
+}
+
+#[tokio::test]
+#[ignore]
+async fn refresh_keeps_line_endings_in_code() {
+    let drop = "DROP PROCEDURE IF EXISTS dbo.LineEnds";
+    exec(&source(), "SeedDb", drop).await;
+    exec(&source(), "SeedDb", "CREATE PROCEDURE dbo.LineEnds AS\r\n  SELECT 'a\r\nb' AS Crlf, 'a\nb' AS Lf;").await;
+    let body = "SELECT CONVERT(varchar(max), CAST(definition AS varbinary(max)), 2) FROM sys.sql_modules WHERE object_id = OBJECT_ID('dbo.LineEnds')";
+    let want = strings(&source(), "SeedDb", body).await;
+    let r = refresh_with(&dest(), &["dbo.Customer"]).await.0;
+    exec(&source(), "SeedDb", drop).await;
+    r.unwrap();
+    assert_eq!(strings(&dest(), "SeedLocal", body).await, want);
+}
+
 // Spike result: tiberius 0.13 implements `IntoSql` for `ColumnData` (column_data.rs), so a source
 // `Row::into_iter()` value binds as a parameter unconverted; no `to_param` is needed. A String over
 // 4000 chars is declared nvarchar(max), Binary is varbinary(max), Xml is xml (column_data.rs type_name).

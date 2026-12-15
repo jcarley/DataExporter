@@ -2,7 +2,7 @@ import { Button, Checkbox, Label, Select, TextInput } from "flowbite-react";
 import { CircleAlert, CircleCheck, Database } from "lucide-react";
 import { useId, useRef, useState } from "react";
 import { testConnection, type Auth, type Connection } from "../lib/exporterClient";
-import { toAppError } from "../lib/ipc";
+import { errorText } from "../lib/ipc";
 
 interface Props {
   title: string;
@@ -13,11 +13,6 @@ interface Props {
 }
 
 type Status = { kind: "ok" } | { kind: "error"; message: string } | null;
-
-function messageOf(e: unknown): string {
-  const err = toAppError(e);
-  return "message" in err && err.message ? err.message : "Something went wrong. Try again.";
-}
 
 export default function ConnectionCard({ title, value, onChange, onConnected }: Props) {
   const id = useId();
@@ -44,7 +39,7 @@ export default function ConnectionCard({ title, value, onChange, onConnected }: 
       setStatus({ kind: "ok" });
       await onConnected?.();
     } catch (e) {
-      if (mine === run.current) setStatus({ kind: "error", message: messageOf(e) });
+      if (mine === run.current) setStatus({ kind: "error", message: errorText(e) });
     } finally {
       inflight.current = false;
       setTesting(false);

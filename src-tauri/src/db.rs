@@ -2,6 +2,8 @@ use crate::error::AppError;
 use crate::model::{Auth, Connection, TableInfo, parse_server};
 use crate::sqlpackage::scrub;
 use futures_util::TryStreamExt;
+use socket2::{SockRef, TcpKeepalive};
+use std::time::Duration;
 use tiberius::{AuthMethod, Config, SqlBrowser};
 use tokio::net::TcpStream;
 use tokio_util::compat::TokioAsyncWriteCompatExt;
@@ -28,6 +30,13 @@ fn tcp_host(host: &str) -> &str {
     if host == "." || host.eq_ignore_ascii_case("(local)") { "localhost" } else { host }
 }
 
+/// Keepalive fails the run a few minutes after the server goes silent (sleep, VPN drop) instead of waiting forever.
+fn tune(tcp: &TcpStream) -> std::io::Result<()> {
+    tcp.set_nodelay(true)?;
+    let probes = TcpKeepalive::new().with_time(Duration::from_secs(60)).with_interval(Duration::from_secs(10));
+    SockRef::from(tcp).set_tcp_keepalive(&probes)
+}
+
 pub async fn connect(c: &Connection, database: &str) -> Result<Client, AppError> {
     let parts = parse_server(&c.server);
     let host = tcp_host(&parts.host);
@@ -35,6 +44,8 @@ pub async fn connect(c: &Connection, database: &str) -> Result<Client, AppError>
     cfg.host(host); // also where SQL Browser is asked for a named instance's port
     cfg.database(database);
     cfg.authentication(auth(c)?);
+    // SQL Server can store half an emoji; it arrives as U+FFFD instead of failing the run.
+    cfg.lossy_utf16_decoding(true);
     if c.trust_server_certificate {
         cfg.trust_cert();
     }
@@ -51,7 +62,7 @@ pub async fn connect(c: &Connection, database: &str) -> Result<Client, AppError>
         (None, None) => TcpStream::connect((host, 1433)).await,
     }
     .map_err(|e| conn_err(c, e))?;
-    tcp.set_nodelay(true).map_err(|e| conn_err(c, e))?;
+    tune(&tcp).map_err(|e| conn_err(c, e))?;
     Client::connect(cfg, tcp.compat_write()).await.map_err(|e| conn_err(c, e))
 }
 
@@ -87,7 +98,15 @@ pub async fn list_tables(c: &Connection) -> Result<Vec<TableInfo>, AppError> {
 
 #[cfg(test)]
 mod tests {
-    use super::tcp_host;
+    use super::{tcp_host, tune};
+
+    #[tokio::test]
+    async fn connections_probe_a_silent_server() {
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let tcp = tokio::net::TcpStream::connect(server.local_addr().unwrap()).await.unwrap();
+        tune(&tcp).unwrap();
+        assert!(socket2::SockRef::from(&tcp).keepalive().unwrap());
+    }
 
     #[test]
     fn local_aliases_connect_to_localhost() {

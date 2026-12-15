@@ -1,7 +1,7 @@
 import { Button, Label, Modal, ModalBody, ModalHeader, TextInput } from "flowbite-react";
 import { CircleAlert } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import { toAppError } from "../../lib/ipc";
+import { errorText } from "../../lib/ipc";
 import { useExporterStore } from "../../stores/exporterStore";
 
 export default function SetPasswordDialog() {
@@ -24,8 +24,7 @@ export default function SetPasswordDialog() {
       await savePassword(password);
       reset();
     } catch (err) {
-      const a = toAppError(err);
-      setError("message" in a && a.message ? a.message : "Something went wrong. Try again.");
+      setError(errorText(err));
     }
   };
 

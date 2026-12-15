@@ -14,6 +14,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 #[derive(Default)]
 pub struct Session {
     pub password: Mutex<Option<SecretString>>,
+    refreshing: tokio::sync::Mutex<()>,
 }
 
 fn machine_name() -> String {
@@ -46,6 +47,11 @@ pub fn resolve_password(given: Option<String>, session: &Mutex<Option<SecretStri
         }
         None => slot.clone().ok_or(AppError::PasswordRequired),
     }
+}
+
+/// Held for the whole run: a reloaded page forgets its run, but the run goes on.
+fn claim_refresh(session: &Session) -> Result<tokio::sync::MutexGuard<'_, ()>, AppError> {
+    session.refreshing.try_lock().map_err(|_| AppError::Internal { message: "A refresh is already running. Wait for it to finish.".into() })
 }
 
 #[tauri::command]
@@ -142,10 +148,12 @@ pub fn open_logs_folder(app: AppHandle) -> Result<(), AppError> {
 #[tauri::command]
 pub async fn start_refresh(
     app: AppHandle,
+    session: State<'_, Session>,
     source: Connection,
     destination: Connection,
     tables: Vec<String>,
 ) -> Result<RunSummary, AppError> {
+    let _running = claim_refresh(&session)?;
     let exe = sqlpackage::locate().ok_or(AppError::SqlpackageMissing)?;
     let secrets = [sqlpackage::secrets(&source), sqlpackage::secrets(&destination)].concat();
     let mut log = log_dir(&app).map(|d| RunLog::create(&d, secrets)).unwrap_or_else(|_| RunLog::disabled());
@@ -158,6 +166,15 @@ pub async fn start_refresh(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_one_refresh_at_a_time() {
+        let session = Session::default();
+        let first = claim_refresh(&session).unwrap();
+        assert_eq!(claim_refresh(&session).unwrap_err(), AppError::Internal { message: "A refresh is already running. Wait for it to finish.".into() });
+        drop(first);
+        assert!(claim_refresh(&session).is_ok());
+    }
 
     #[test]
     fn save_requires_password_first_time() {

@@ -24,6 +24,7 @@ Tick each item. Part 1 runs on the Mac with Docker; part 2 on the Windows laptop
 - [ ] One connection with "Trust server certificate" unticked: it connects, or fails with an error message. If the app closes instead, the TLS library found no trusted root certificates on this machine (the release build aborts on that panic); report it.
 - [ ] Refresh from the real test database into local, with the destination using Windows authentication. Objects that can't be created (linked-server views/procs) are listed as skipped. Spot-check row counts of a few tables against test.
 - [ ] A refresh that includes a table with `xml` or large values lists it under "Copied row by row (large values)" in the summary.
+- [ ] Disconnect the VPN or network during Copy data: the run fails with a connection error within about five minutes instead of staying on "In progress".
 - [ ] **Show log file** opens Explorer on the log (`%USERPROFILE%\.dataexporter\logs\refresh-*.log`), and the log has no password in it.
 - [ ] **Logs** in the menu lists that run with the right date, time and outcome; **Copy** puts the log on the clipboard; **Open logs folder** opens Explorer in `%USERPROFILE%\.dataexporter\logs`.
 - [ ] Guard: set the destination to the test server. The refresh is refused.

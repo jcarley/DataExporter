@@ -152,10 +152,12 @@ async fn run_inner(
     // Checked before anything is dropped, so an unsupported or unknown selection leaves the destination untouched.
     let mut src = db::connect(source, &source.database).await.map_err(|e| fail("extract", None, e))?;
     say(&format!("source server: {}", server_info(&mut src).await));
-    match db::connect(dest, "master").await {
-        Ok(mut c) => say(&format!("destination server: {}", server_info(&mut c).await)),
-        Err(e) => say(&format!("destination server: not reachable yet: {e}")),
+    let mut master = db::connect(dest, "master").await.map_err(|e| fail("drop", None, e))?;
+    say(&format!("destination server: {}", server_info(&mut master).await));
+    if same_database(&mut src, &mut master, &dest.database).await.map_err(|e| fail("drop", None, e))? {
+        return Err(AppError::DestinationIsSource);
     }
+    drop(master);
     let selected = resolve_tables(&mut src, tables).await?;
     for t in &selected {
         say(&format!("source table {}: {} rows{}", t.key, t.row_count, if t.has_xml { ", has an xml column" } else { "" }));
@@ -209,8 +211,6 @@ async fn run_inner(
                     // The source stream and the bulk load are mid-flight: start again on fresh connections.
                     src = db::connect(source, &source.database).await.map_err(|e| f(&e))?;
                     dst = db::connect(dest, &dest.database).await.map_err(|e| f(&e))?;
-                    // Not TRUNCATE: it fails on a table a foreign key references, even with constraints disabled.
-                    dst.simple_query(format!("DELETE FROM {}", t.quoted)).await.map_err(|e| f(&e))?.into_results().await.map_err(|e| f(&e))?;
                     summary.tables_row_by_row.push(t.key.clone());
                     Ok((insert_table(&mut src, &mut dst, t, emit).await.map_err(|e| f(&e))?, format!("bulk → insert (value over 64 KB: {e})")))
                 }
@@ -241,6 +241,16 @@ async fn run_inner(
 /// Schema progress comes once per batch; the log keeps every 100th and the last (the UI still gets all).
 fn logged(e: &RefreshEvent) -> bool {
     !matches!(e, RefreshEvent::SchemaProgress { done, total } if done % 100 != 0 && done != total)
+}
+
+/// `check_destination` compares typed names, which miss aliases (an IP address, a full host name, an instance's port),
+/// so ask the servers themselves. A server that won't give its name is treated as the same one.
+async fn same_database(src: &mut Client, master: &mut Client, dest_db: &str) -> tiberius::Result<bool> {
+    let id = |r: Option<tiberius::Row>| r.map(|r| (r.get::<&str, _>(0).map(str::to_lowercase), r.get::<i32, _>(1))).unwrap_or_default();
+    let name = "SELECT CAST(SERVERPROPERTY('ServerName') AS nvarchar(128))";
+    let (src_server, src_id) = id(src.simple_query(format!("{name}, CAST(DB_ID() AS int)")).await?.into_row().await?);
+    let (dest_server, dest_id) = id(master.query(format!("{name}, CAST(DB_ID(@P1) AS int)"), &[&dest_db]).await?.into_row().await?);
+    Ok(src_id == dest_id && (src_server == dest_server || src_server.is_none() || dest_server.is_none()))
 }
 
 /// `ver`'s output, or why it couldn't be read; for the run log.
@@ -324,7 +334,8 @@ struct Table {
 async fn resolve_tables(src: &mut Client, keys: &[String]) -> Result<Vec<Table>, AppError> {
     let sql = "SELECT s.name, t.name, CAST(COALESCE((SELECT SUM(p.rows) FROM sys.partitions p \
             WHERE p.object_id = t.object_id AND p.index_id IN (0, 1)), 0) AS bigint), \
-          CASE WHEN t.temporal_type = 2 THEN N'system-versioned temporal table' \
+          CASE WHEN t.temporal_type = 1 THEN N'temporal history table' \
+               WHEN t.temporal_type = 2 THEN N'system-versioned temporal table' \
                WHEN t.is_memory_optimized = 1 THEN N'memory-optimized table' \
                ELSE (SELECT TOP 1 N'column ' + QUOTENAME(c.name) + N' of type ' + TYPE_NAME(c.user_type_id) FROM sys.columns c \
                      WHERE c.object_id = t.object_id AND (TYPE_NAME(c.user_type_id) IN ('hierarchyid', 'geometry', 'geography') \
@@ -448,8 +459,8 @@ async fn copy_table(src: &mut Client, dst: &mut Client, t: &Table, emit: &impl F
     let cols = copy_columns(src, t).await?;
     let col_refs: Vec<&str> = cols.iter().map(|(name, _)| name.as_str()).collect();
     let q = &t.quoted;
-    dst.simple_query(format!("ALTER TABLE {q} NOCHECK CONSTRAINT ALL; DISABLE TRIGGER ALL ON {q};")).await?.into_results().await?;
 
+    // Without CheckConstraints and FireTriggers the server skips both, so neither needs disabling.
     let mut rows = src.simple_query(select_sql(&cols, q)).await?.into_row_stream();
     let opts = SqlBulkCopyOption::KeepIdentity | SqlBulkCopyOption::KeepNulls | SqlBulkCopyOption::TableLock;
     let mut bulk = dst.bulk_insert_with_options(q, &col_refs, opts, &[]).await?;
@@ -466,9 +477,6 @@ async fn copy_table(src: &mut Client, dst: &mut Client, t: &Table, emit: &impl F
     drop(rows);
     bulk.finalize().await?;
     emit(RefreshEvent::TableRows { table: t.key.clone(), rows: n });
-
-    // Re-enabled without WITH CHECK: an unselected parent table may be empty, so existing rows aren't validated.
-    dst.simple_query(format!("ALTER TABLE {q} CHECK CONSTRAINT ALL; ENABLE TRIGGER ALL ON {q};")).await?.into_results().await?;
     Ok(n)
 }
 
@@ -477,7 +485,10 @@ async fn insert_table(src: &mut Client, dst: &mut Client, t: &Table, emit: &impl
     let cols = copy_columns(src, t).await?;
     let names: Vec<&str> = cols.iter().map(|(name, _)| name.as_str()).collect();
     let q = &t.quoted;
+    let enable = enable_sql(dst, q).await?;
     dst.simple_query(format!("ALTER TABLE {q} NOCHECK CONSTRAINT ALL; DISABLE TRIGGER ALL ON {q};")).await?.into_results().await?;
+    // Rows a failed bulk copy left behind. Not TRUNCATE: it fails on a table a foreign key references, even with constraints disabled.
+    dst.simple_query(format!("DELETE FROM {q}")).await?.into_results().await?;
     let identity = dst.query("SELECT CAST(OBJECTPROPERTY(OBJECT_ID(@P1), 'TableHasIdentity') AS int)", &[q]).await?.into_row().await?.and_then(|r| r.get::<i32, _>(0)) == Some(1);
     if identity {
         dst.simple_query(format!("SET IDENTITY_INSERT {q} ON")).await?.into_results().await?;
@@ -520,9 +531,18 @@ async fn insert_table(src: &mut Client, dst: &mut Client, t: &Table, emit: &impl
     if identity {
         dst.simple_query(format!("SET IDENTITY_INSERT {q} OFF")).await?.into_results().await?;
     }
-    // Re-enabled without WITH CHECK, as in `copy_table`.
-    dst.simple_query(format!("ALTER TABLE {q} CHECK CONSTRAINT ALL; ENABLE TRIGGER ALL ON {q};")).await?.into_results().await?;
+    dst.simple_query(enable).await?.into_results().await?;
     Ok(n)
+}
+
+/// Statements that turn back on the table's triggers and constraints that are on now; ones the source has disabled stay off.
+/// Without WITH CHECK: an unselected parent table may be empty, so existing rows aren't validated.
+async fn enable_sql(dst: &mut Client, quoted: &str) -> tiberius::Result<String> {
+    let sql = "SELECT N'ENABLE TRIGGER ' + QUOTENAME(name) FROM sys.triggers WHERE parent_id = OBJECT_ID(@P1) AND is_disabled = 0 \
+        UNION ALL SELECT N'CHECK CONSTRAINT ' + QUOTENAME(name) FROM sys.foreign_keys WHERE parent_object_id = OBJECT_ID(@P1) AND is_disabled = 0 \
+        UNION ALL SELECT N'CHECK CONSTRAINT ' + QUOTENAME(name) FROM sys.check_constraints WHERE parent_object_id = OBJECT_ID(@P1) AND is_disabled = 0";
+    let rows = dst.query(sql, &[&quoted]).await?.into_first_result().await?;
+    Ok(rows.iter().map(|r| format!("ALTER TABLE {quoted} {};", r.get::<&str, _>(0).unwrap_or_default())).collect())
 }
 
 /// Rows per INSERT: under SQL Server's 2,100 parameters and 1,000 rows per VALUES list.

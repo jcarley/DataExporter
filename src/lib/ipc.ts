@@ -53,3 +53,24 @@ export function toAppError(reason: unknown): AppError {
   }
   return { kind: "internal", message: "Unexpected error" };
 }
+
+/** What to tell the user. No `default`, so a new kind without a sentence fails the type check. */
+export function errorText(reason: unknown): string {
+  const e = toAppError(reason);
+  switch (e.kind) {
+    case "sqlpackage_missing":
+      return "sqlpackage wasn't found. Restart DataExporter to see how to install it.";
+    case "wrong_password":
+      return "That password didn't work. Try again.";
+    case "password_required":
+      return "Enter a password to save your connections.";
+    case "destination_not_local":
+      return "The destination must be a SQL Server on this computer.";
+    case "destination_is_source":
+      return "The destination can't be the same database as the source.";
+    case "connection":
+    case "refresh_failed":
+    case "internal":
+      return e.message || "Something went wrong. Try again.";
+  }
+}

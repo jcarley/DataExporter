@@ -16,7 +16,7 @@ pub fn split(script: &str) -> Vec<Batch> {
     let mut pending: Option<String> = None;
     let mut buf: Vec<String> = Vec::new();
 
-    for line in script.lines() {
+    for line in script.split_inclusive('\n') {
         let t = line.trim();
         // Only the SQLCMD commands sqlpackage emits; any other `:` line is SQL (e.g. inside a comment).
         if let Some(rest) = strip_ci(t, ":setvar ") {
@@ -56,7 +56,7 @@ fn is_go(t: &str) -> bool {
 }
 
 fn flush(buf: &mut Vec<String>, pending: &mut Option<String>, out: &mut Vec<Batch>) {
-    let sql = buf.join("\n").trim().to_string();
+    let sql = buf.concat().trim().to_string();
     buf.clear();
     if sql.is_empty() {
         return;
@@ -120,6 +120,12 @@ mod tests {
         let b = split(":setvar X \"v\"\n:On Error exit\nCREATE PROCEDURE dbo.P AS\n/*\n:keep me\n*/\nSELECT '$(X)';\nGO\n");
         assert_eq!(b.len(), 1);
         assert_eq!(b[0].sql, "CREATE PROCEDURE dbo.P AS\n/*\n:keep me\n*/\nSELECT 'v';");
+    }
+
+    #[test]
+    fn split_keeps_line_endings_inside_a_batch() {
+        let b = split(":setvar X \"v\"\r\nSELECT 'a\r\nb\nc';\r\nGO\r\nSELECT 2;\r\n");
+        assert_eq!(b.iter().map(|b| b.sql.as_str()).collect::<Vec<_>>(), ["SELECT 'a\r\nb\nc';", "SELECT 2;"]);
     }
 
     #[test]

@@ -5,7 +5,7 @@ import RunPanel from "../components/RunPanel";
 import ConfirmDropDialog from "../components/dialogs/ConfirmDropDialog";
 import SetPasswordDialog from "../components/dialogs/SetPasswordDialog";
 import { checkDestination } from "../lib/exporterClient";
-import { toAppError } from "../lib/ipc";
+import { errorText } from "../lib/ipc";
 import ConnectionCard from "../components/ConnectionCard";
 import PageHeader from "../components/PageHeader";
 import SqlpackageDialog from "../components/dialogs/SqlpackageDialog";
@@ -35,16 +35,7 @@ export default function RefreshPage() {
       await checkDestination(source, destination);
       setConfirming(true);
     } catch (e) {
-      const err = toAppError(e);
-      setBlocked(
-        err.kind === "destination_not_local"
-          ? "The destination must be a SQL Server on this computer."
-          : err.kind === "destination_is_source"
-            ? "The destination can't be the same database as the source."
-            : "message" in err && err.message
-              ? err.message
-              : "Something went wrong. Try again.",
-      );
+      setBlocked(errorText(e));
     }
   };
 
@@ -77,10 +68,11 @@ export default function RefreshPage() {
           </Button>
         </div>
       )}
-      <div className="mt-4 grid grid-cols-2 gap-4">
+      {/* Locked during a run: a first run saves these fields afterwards, so they must still be what it used. */}
+      <fieldset disabled={running} aria-label="Connections" className="mt-4 grid min-w-0 grid-cols-2 gap-4">
         <ConnectionCard title="Source (test)" value={source} onChange={setSource} onConnected={loadTables} />
         <ConnectionCard title="Destination (local)" value={destination} onChange={setDestination} />
-      </div>
+      </fieldset>
       <div className="mt-4">
         <TableList />
       </div>

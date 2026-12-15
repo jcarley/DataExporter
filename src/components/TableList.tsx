@@ -1,6 +1,7 @@
 import { Button, Checkbox, TextInput } from "flowbite-react";
 import { CircleAlert, Search } from "lucide-react";
 import { useState } from "react";
+import { errorText } from "../lib/ipc";
 import { useExporterStore } from "../stores/exporterStore";
 
 export default function TableList() {
@@ -41,7 +42,7 @@ export default function TableList() {
       {error && (
         <p role="alert" className="flex items-center gap-1.5 border-b border-border px-3 py-2 text-sm text-danger">
           <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
-          {`Couldn't load tables: ${"message" in error ? error.message : "Try again."}`}
+          {`Couldn't load tables: ${errorText(error)}`}
         </p>
       )}
       {!loaded && !error && (

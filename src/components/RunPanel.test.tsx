@@ -171,6 +171,18 @@ describe("RunPanel", () => {
     expect(screen.queryByRole("button", { name: "Show log file" })).toBeNull();
   });
 
+  it("says why a run was refused when the servers turn out to be the same", () => {
+    set({ status: "failed", error: { kind: "destination_is_source" } });
+    render(<RunPanel />);
+    expect(screen.getByText("The destination can't be the same database as the source.")).toBeVisible();
+  });
+
+  it("says why when sqlpackage has gone missing", () => {
+    set({ status: "failed", error: { kind: "sqlpackage_missing" } });
+    render(<RunPanel />);
+    expect(screen.getByRole("alert")).toHaveTextContent(/sqlpackage wasn't found/);
+  });
+
   it("lists tables copied row by row", () => {
     set({ status: "done", summary: { ...summary, tablesRowByRow: ["dbo.Notes"] } });
     render(<RunPanel />);

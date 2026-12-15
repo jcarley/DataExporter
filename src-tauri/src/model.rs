@@ -43,8 +43,9 @@ pub fn quote_ident(s: &str) -> String {
     format!("[{}]", s.replace(']', "]]"))
 }
 
+/// Quoted when needed; unquoted spaces at the ends would be dropped.
 pub(crate) fn ado_value(v: &str) -> String {
-    if v.contains([';', '"', '\'', '{', '}', '=']) {
+    if v != v.trim() || v.contains([';', '"', '\'', '{', '}', '=']) {
         format!("\"{}\"", v.replace('"', "\"\""))
     } else {
         v.to_string()
@@ -128,6 +129,13 @@ mod tests {
         let s = ado_string(&w, "Db");
         assert!(s.contains("Integrated Security=True"));
         assert!(!s.contains("User ID"));
+    }
+
+    #[test]
+    fn ado_value_keeps_spaces_at_the_ends() {
+        assert_eq!(ado_value("pw "), "\"pw \"");
+        assert_eq!(ado_value(" pw"), "\" pw\"");
+        assert_eq!(ado_value("p w"), "p w");
     }
 
     #[test]

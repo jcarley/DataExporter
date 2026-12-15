@@ -2,6 +2,7 @@ import { Button } from "flowbite-react";
 import { useState } from "react";
 import { CircleAlert, CircleCheck, CircleDashed, Loader } from "lucide-react";
 import { useExporterStore } from "../stores/exporterStore";
+import { errorText } from "../lib/ipc";
 import { revealLog, type Step } from "../lib/exporterClient";
 
 const STEPS: { step: Step; label: string }[] = [
@@ -95,7 +96,7 @@ export default function RunPanel() {
           {error && (
             <p className="flex items-center gap-1.5 text-warning">
               <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
-              {`Your settings couldn't be saved: ${"message" in error ? error.message : "Try again."}`}
+              {`Your settings couldn't be saved: ${errorText(error)}`}
             </p>
           )}
           {summary.skipped.length > 0 && (
@@ -151,7 +152,7 @@ export default function RunPanel() {
               : "Refresh failed"}
           </p>
           {error.kind === "refresh_failed" && error.table && <p className="font-mono text-ink">{error.table}</p>}
-          {"message" in error && <p className="text-ink">{error.message}</p>}
+          <p className="text-ink">{errorText(error)}</p>
           {error.kind === "refresh_failed" && error.output && (
             <details>
               <summary className="cursor-pointer text-primary">Show output</summary>

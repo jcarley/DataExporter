@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import PageHeader from "../components/PageHeader";
 import { copyText, listLogs, openLogsFolder, readLog } from "../lib/exporterClient";
 import type { LogEntry, LogOutcome } from "../lib/exporterClient";
-import { toAppError } from "../lib/ipc";
+import { errorText } from "../lib/ipc";
 
 const OUTCOME: Record<LogOutcome, { label: string; Icon: typeof CircleCheck; tone: string }> = {
   succeeded: { label: "Succeeded", Icon: CircleCheck, tone: "text-success" },
@@ -30,11 +30,6 @@ export function logDate(name: string): string {
   return DATE.format(new Date(y, mo - 1, d, h, mi, s));
 }
 
-const message = (e: unknown) => {
-  const err = toAppError(e);
-  return "message" in err ? err.message : "Couldn't read the logs.";
-};
-
 export default function LogsPage() {
   const [logs, setLogs] = useState<LogEntry[] | null>(null);
   const [listError, setListError] = useState<string | null>(null);
@@ -50,7 +45,7 @@ export default function LogsPage() {
         setLogs(l);
         setSelected(l[0]?.name ?? null);
       })
-      .catch((e) => setListError(message(e)));
+      .catch((e) => setListError(errorText(e)));
   }, []);
 
   useEffect(() => {
@@ -61,7 +56,7 @@ export default function LogsPage() {
     setCopy("idle");
     readLog(selected)
       .then((t) => current && setText(t))
-      .catch((e) => current && setReadError(message(e)));
+      .catch((e) => current && setReadError(errorText(e)));
     return () => {
       current = false;
     };

@@ -153,3 +153,10 @@ DELETE dbo.Notes WHERE Id = 17;
 INSERT dbo.NoteTags (Id, NoteId)
 SELECT TOP (10) n, n AS NoteId FROM (SELECT ROW_NUMBER() OVER (ORDER BY (SELECT 1)) n FROM sys.all_objects) t ORDER BY n;
 GO
+-- varchar holding UTF-8: the server sends it to tiberius as nvarchar. The xml copy takes the insert path.
+CREATE TABLE dbo.Utf8Latin (Id int NOT NULL PRIMARY KEY, V varchar(50) COLLATE Latin1_General_100_CI_AS_SC_UTF8 NULL, C char(20) COLLATE Latin1_General_100_CI_AS_SC_UTF8 NULL);
+GO
+INSERT dbo.Utf8Latin VALUES (1, N'caf' + NCHAR(233) + N' ' + NCHAR(26085) + NCHAR(8364), N'' + NCHAR(1076)), (2, NULL, NULL), (3, '', 'plain');
+SELECT *, CAST(N'<a/>' AS xml) AS X INTO dbo.Utf8LatinXml FROM dbo.Utf8Latin;
+ALTER TABLE dbo.Utf8LatinXml ADD PRIMARY KEY (Id);
+GO

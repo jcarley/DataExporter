@@ -1,14 +1,8 @@
 import { Button, Label, Modal, ModalBody, ModalHeader, TextInput } from "flowbite-react";
 import { CircleAlert } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import { toAppError } from "../../lib/ipc";
+import { errorText } from "../../lib/ipc";
 import { useExporterStore } from "../../stores/exporterStore";
-
-function errorText(e: unknown): string {
-  const err = toAppError(e);
-  if (err.kind === "wrong_password") return "That password didn't work. Try again.";
-  return "message" in err && err.message ? err.message : "Something went wrong. Try again.";
-}
 
 export default function UnlockDialog() {
   const open = useExporterStore((s) => s.sqlpackage === "found" && s.lock === "locked");
