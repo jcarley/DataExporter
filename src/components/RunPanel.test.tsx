@@ -46,11 +46,13 @@ describe("RunPanel", () => {
         rowsCopied: 2500,
         tablesSkipped: ["dbo.Broken"],
         tablesRowByRow: [],
+        tables: [],
+        copyMillis: 0,
       },
     });
     render(<RunPanel />);
     expect(screen.getByText("Refresh complete")).toBeVisible();
-    expect(screen.getByText("61 tables, 2500 rows copied")).toBeVisible();
+    expect(screen.getByText("61 tables, 2,500 rows, 0.0 MB copied in < 0.1 s")).toBeVisible();
     expect(screen.getByText("1 objects couldn't be created and were skipped")).toBeVisible();
     expect(screen.getByText("dbo.RemoteView")).toBeVisible();
     expect(screen.getByText("Invalid object name")).toBeVisible();
@@ -62,7 +64,7 @@ describe("RunPanel", () => {
     set({ status: "running", step: "schema", schema: { done: 1, total: 2 } });
     const { rerender } = render(<RunPanel />);
     expect(screen.queryByRole("status")).toBeNull();
-    set({ status: "done", summary: { skipped: [], tablesCopied: 1, rowsCopied: 1, tablesSkipped: [], tablesRowByRow: [] } });
+    set({ status: "done", summary: { skipped: [], tablesCopied: 1, rowsCopied: 1, tablesSkipped: [], tablesRowByRow: [], tables: [], copyMillis: 0 } });
     rerender(<RunPanel />);
     expect(within(screen.getByRole("status")).getByText("Refresh complete")).toBeVisible();
     expect(within(screen.getByRole("status")).queryByText("Create objects")).toBeNull();
@@ -81,6 +83,8 @@ describe("RunPanel", () => {
         rowsCopied: 0,
         tablesSkipped: [],
         tablesRowByRow: [],
+        tables: [],
+        copyMillis: 0,
       },
     });
     render(<RunPanel />);
@@ -122,7 +126,7 @@ describe("RunPanel", () => {
     expect(screen.queryByText("In progress")).toBeNull();
   });
 
-  const summary = { skipped: [], tablesCopied: 1, rowsCopied: 1, tablesSkipped: [], tablesRowByRow: [] };
+  const summary = { skipped: [], tablesCopied: 1, rowsCopied: 1, tablesSkipped: [], tablesRowByRow: [], tables: [], copyMillis: 0 };
   const failure = { kind: "refresh_failed" as const, step: "data" as const, table: null, message: "x", output: null };
 
   it.each([
@@ -185,11 +189,37 @@ describe("RunPanel", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(/sqlpackage wasn't found/);
   });
 
-  it("lists tables copied row by row", () => {
-    set({ status: "done", summary: { ...summary, tablesRowByRow: ["dbo.Notes"] } });
+  it("shows each table's size and time, slowest first, and sorts by any column", async () => {
+    const t = (table: string, rows: number, mb: number, millis: number) => ({ table, rows, bytes: mb * 2 ** 20, millis });
+    set({
+      status: "done",
+      summary: {
+        ...summary,
+        tablesCopied: 3,
+        rowsCopied: 9312,
+        tablesRowByRow: ["dbo.Documents"],
+        tables: [t("dbo.Status", 12, 0.01, 50), t("dbo.Orders", 9000, 2048, 130_000), t("dbo.Documents", 300, 512, 9_400)],
+        copyMillis: 131_000,
+      },
+    });
     render(<RunPanel />);
-    expect(screen.getByText("Copied row by row (large values)")).toBeVisible();
-    expect(screen.getByText("dbo.Notes")).toBeVisible();
+    expect(screen.getByText("3 tables, 9,312 rows, 2.5 GB copied in 2 min 11 s")).toBeVisible();
+    const region = screen.getByRole("region", { name: "Copied tables" });
+    const rows = () => within(region).getAllByRole("row").slice(1).map((r) => r.textContent);
+    expect(rows()).toEqual([
+      "dbo.Orders9,0002.0 GB2 min 10 s",
+      "dbo.Documentsrow by row300512 MB9.4 s",
+      "dbo.Status12< 0.1 MB< 0.1 s",
+    ]);
+    expect(within(screen.getByRole("status")).queryByRole("table")).toBeNull();
+    const first = () => rows()[0];
+    await userEvent.click(within(region).getByRole("button", { name: "Table" }));
+    expect(first()).toMatch(/^dbo.Documents/);
+    await userEvent.click(within(region).getByRole("button", { name: "Size" }));
+    expect(first()).toMatch(/^dbo.Orders/);
+    await userEvent.click(within(region).getByRole("button", { name: "Rows" }));
+    await userEvent.click(within(region).getByRole("button", { name: "Rows" }));
+    expect(first()).toMatch(/^dbo.Status/);
   });
 
   it("keeps the finished count but not the table lines after a failure", () => {

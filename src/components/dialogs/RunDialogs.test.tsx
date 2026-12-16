@@ -59,7 +59,7 @@ describe("refresh run dialogs", () => {
   it("passes the check, confirms, and starts the refresh with ticked tables", async () => {
     m.checkDestination.mockResolvedValue();
     m.onRefreshProgress.mockResolvedValue(() => {});
-    m.startRefresh.mockResolvedValue({ skipped: [], tablesCopied: 1, rowsCopied: 1, tablesSkipped: [], tablesRowByRow: [] });
+    m.startRefresh.mockResolvedValue({ skipped: [], tablesCopied: 1, rowsCopied: 1, tablesSkipped: [], tablesRowByRow: [], tables: [], copyMillis: 0 });
     useExporterStore.setState({
       tables: [{ schema: "dbo", name: "A", rowCount: 1, rowByRow: null }, { schema: "dbo", name: "B", rowCount: 1, rowByRow: null }],
       unticked: new Set(["dbo.B"]),

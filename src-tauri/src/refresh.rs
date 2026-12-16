@@ -10,9 +10,10 @@ use crate::sqlpackage;
 use futures_util::{TryStreamExt, future::try_join_all};
 use serde::Serialize;
 use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tiberius::{ColumnData, Query, SqlBulkCopyOption, TokenRow};
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -51,6 +52,17 @@ pub struct SkippedObject {
     pub error: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopiedTable {
+    pub table: String,
+    pub rows: u64,
+    /// What the rows take up in the destination, without nonclustered indexes.
+    pub bytes: i64,
+    /// Includes a bulk copy that had to be started again row by row.
+    pub millis: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunSummary {
@@ -60,6 +72,10 @@ pub struct RunSummary {
     pub tables_skipped: Vec<String>,
     /// Copied with INSERTs (an xml or image column, or a value over 64 KB), in copy order.
     pub tables_row_by_row: Vec<String>,
+    /// In the order they finished.
+    pub tables: Vec<CopiedTable>,
+    /// How long all the copying took; less than the tables' sum, as several copy at once.
+    pub copy_millis: u64,
 }
 
 pub async fn run(
@@ -113,8 +129,8 @@ pub async fn run(
     match &result {
         Ok(s) => {
             log.line(&format!(
-                "Run succeeded in {:.1?}: {} tables, {} rows copied; {} objects skipped; {} tables skipped; {} tables copied row by row",
-                started.elapsed(), s.tables_copied, s.rows_copied, s.skipped.len(), s.tables_skipped.len(), s.tables_row_by_row.len()
+                "Run succeeded in {:.1?}: {} tables, {} rows, {} bytes copied; {} objects skipped; {} tables skipped; {} tables copied row by row",
+                started.elapsed(), s.tables_copied, s.rows_copied, s.tables.iter().map(|t| t.bytes).sum::<i64>(), s.skipped.len(), s.tables_skipped.len(), s.tables_row_by_row.len()
             ));
             for o in &s.skipped {
                 log.line(&format!("skipped object: {}", o.object));
@@ -201,9 +217,16 @@ async fn run_inner(
             summary.tables_skipped.push(t.key.clone());
         }
     }
+    let since = Instant::now();
     if let Err((t, e)) = copy_data(source, dest, &mut src, &mut dst, &tables, &mut summary, emit, say).await {
         describe_table(source, t, say).await;
         return Err(e);
+    }
+    summary.copy_millis = millis(since.elapsed());
+    let sizes = data_sizes(&mut dst).await.map_err(|e| fail("data", None, e))?;
+    for c in &mut summary.tables {
+        c.bytes = tables.iter().find(|t| t.key == c.table).and_then(|t| sizes.get(&t.quoted)).copied().unwrap_or(0);
+        say(&format!("{}: {} bytes, copied in {:.1?}", c.table, c.bytes, Duration::from_millis(c.millis)));
     }
 
     emit(RefreshEvent::Step { step: Step::Sequences });
@@ -236,19 +259,21 @@ async fn copy_data<'a>(
     bulk.sort_by_key(|t| Reverse(t.row_count));
     let workers = COPIES.min(bulk.len());
     let queue = Mutex::new(bulk.into_iter());
-    // Each with how it got here, for the log.
-    let row_by_row = Mutex::new(inserts.into_iter().map(|t| (t, "insert (xml or image column)".to_string())).collect::<Vec<_>>());
+    // Each with how it got here, for the log, and the time already spent on it.
+    let row_by_row = Mutex::new(inserts.into_iter().map(|t| (t, "insert (xml or image column)".to_string(), Duration::ZERO)).collect::<Vec<_>>());
     let summary = Mutex::new(summary);
     let started = |t: &Table, row_by_row| {
+        let now = Instant::now();
         emit(RefreshEvent::TableStarted { table: t.key.clone(), row_count: t.row_count, row_by_row });
-        Instant::now()
+        now
     };
-    let finished = |t: &Table, rows, path: &str, since: Instant| {
-        say(&format!("{}: {rows} rows via {path} in {:.1?}", t.key, since.elapsed()));
+    let finished = |t: &Table, rows, path: &str, took: Duration| {
+        say(&format!("{}: {rows} rows via {path} in {took:.1?}", t.key));
         emit(RefreshEvent::TableFinished { table: t.key.clone(), rows });
         let mut s = lock(&summary);
         s.tables_copied += 1;
         s.rows_copied += rows;
+        s.tables.push(CopiedTable { table: t.key.clone(), rows, bytes: 0, millis: millis(took) });
     };
 
     let next = || lock(&queue).next();
@@ -264,12 +289,12 @@ async fn copy_data<'a>(
                 none => none.insert(connect_both(source, dest).await.map_err(|e| (t, fail("data", Some(&t.key), e)))?),
             };
             match copy_table(src, dst, t, emit).await {
-                Ok(rows) => finished(t, rows, "bulk", since),
+                Ok(rows) => finished(t, rows, "bulk", since.elapsed()),
                 Err(e) if is_too_large(&e) => {
                     say(&format!("{}: bulk copy hit a value over 64 KB ({e}); starting again with inserts after the other tables", t.key));
                     // The source stream and the bulk load are mid-flight, so the next table needs fresh connections.
                     conns = None;
-                    lock(&row_by_row).push((t, format!("bulk → insert (value over 64 KB: {e})")));
+                    lock(&row_by_row).push((t, format!("bulk → insert (value over 64 KB: {e})"), since.elapsed()));
                     emit(RefreshEvent::TableDeferred { table: t.key.clone() });
                 }
                 Err(e) => return Err((t, fail("data", Some(&t.key), e))),
@@ -280,18 +305,34 @@ async fn copy_data<'a>(
     .await?;
 
     let row_by_row = std::mem::take(&mut *lock(&row_by_row));
-    for (t, path) in row_by_row {
+    for (t, path, spent) in row_by_row {
         let since = started(t, true);
         say(&format!("{}: copying via {path}", t.key));
         lock(&summary).tables_row_by_row.push(t.key.clone());
         let rows = insert_table(src, dst, t, emit).await.map_err(|e| (t, fail("data", Some(&t.key), e)))?;
-        finished(t, rows, &path, since);
+        finished(t, rows, &path, spent + since.elapsed());
     }
     Ok(())
 }
 
 async fn connect_both(source: &Connection, dest: &Connection) -> Result<(Client, Client), AppError> {
     Ok((db::connect(source, &source.database).await?, db::connect(dest, &dest.database).await?))
+}
+
+/// Bytes each table's rows take up, by quoted name: what SSMS calls data space, so no nonclustered indexes.
+async fn data_sizes(c: &mut Client) -> tiberius::Result<HashMap<String, i64>> {
+    let sql = "SELECT QUOTENAME(s.name) + '.' + QUOTENAME(t.name), \
+          CAST(SUM(CASE WHEN a.type = 1 THEN a.data_pages ELSE a.used_pages END) * 8192 AS bigint) \
+        FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id \
+        JOIN sys.partitions p ON p.object_id = t.object_id AND p.index_id IN (0, 1) \
+        JOIN sys.allocation_units a ON a.container_id = p.partition_id \
+        GROUP BY s.name, t.name";
+    let rows = c.simple_query(sql).await?.into_first_result().await?;
+    Ok(rows.iter().map(|r| (r.get::<&str, _>(0).unwrap_or_default().to_string(), r.get(1).unwrap_or(0))).collect())
+}
+
+fn millis(d: Duration) -> u64 {
+    d.as_millis() as u64
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {

@@ -104,6 +104,7 @@ Progress             Schema ✓ · Data 14/62 tables finished
    - disable the table's foreign key and check constraints (`NOCHECK CONSTRAINT ALL`) and triggers;
    - stream rows from source into a `tiberius` bulk insert, keeping identity values and skipping computed and `rowversion` columns;
    - report row progress.
+   Afterwards the summary gives each table's time, including a restarted attempt, and the space its rows take in the local database (data pages, no nonclustered indexes). Both are also in the log; nothing else keeps them.
 6. Re-enable constraints and triggers **without** re-validating existing rows (`CHECK CONSTRAINT ALL`, not `WITH CHECK`). Reason: a partial selection means foreign keys from a selected table can point at an empty, unselected one; validating would fail the run. The constraints are enforced for new rows locally.
 6b. Set each sequence's current value to match the source (my call), so new rows don't collide with copied ones.
 7. Delete the temp dacpac. Save `selections.json`, and save `connections.enc` (prompting to set the password if this is the first save).

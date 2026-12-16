@@ -3,6 +3,8 @@ import { useState } from "react";
 import { CircleAlert, CircleCheck, CircleDashed, Loader } from "lucide-react";
 import { useExporterStore } from "../stores/exporterStore";
 import { errorText } from "../lib/ipc";
+import { formatBytes, formatDuration } from "../lib/format";
+import CopiedTables from "./CopiedTables";
 import { revealLog, type Step } from "../lib/exporterClient";
 
 const STEPS: { step: Step; label: string }[] = [
@@ -115,7 +117,9 @@ export default function RunPanel() {
             <CircleCheck aria-hidden="true" className="size-4 shrink-0" />
             Refresh complete
           </p>
-          <p className="text-ink">{`${summary.tablesCopied} tables, ${summary.rowsCopied} rows copied`}</p>
+          <p className="text-ink">
+            {`${n(summary.tablesCopied)} tables, ${n(summary.rowsCopied)} rows, ${formatBytes(summary.tables.reduce((sum, t) => sum + t.bytes, 0))} copied in ${formatDuration(summary.copyMillis)}`}
+          </p>
           {summary.skipped.length > 0 && (
             <div className="rounded-lg bg-warning-soft p-3 text-warning">
               <p className="flex items-center gap-1.5 font-semibold">
@@ -145,21 +149,10 @@ export default function RunPanel() {
               </ul>
             </div>
           )}
-          {summary.tablesRowByRow.length > 0 && (
-            <div className="rounded-lg bg-warning-soft p-3 text-warning">
-              <p className="flex items-center gap-1.5 font-semibold">
-                <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
-                Copied row by row (large values)
-              </p>
-              <ul className="mt-2 space-y-1 font-mono">
-                {summary.tablesRowByRow.map((t) => (
-                  <li key={t}>{t}</li>
-                ))}
-              </ul>
-            </div>
-          )}
         </div>
       )}
+      {/* Outside the status region, so a screen reader doesn't read out every table. */}
+      {status === "done" && summary && summary.tables.length > 0 && <CopiedTables summary={summary} />}
       {status === "failed" && error && (
         <div role="alert" className="mt-4 space-y-2 border-t border-border pt-4 text-sm">
           <p className="flex items-center gap-1.5 font-semibold text-danger">

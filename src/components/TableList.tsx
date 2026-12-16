@@ -1,42 +1,14 @@
 import { Button, Checkbox, TextInput } from "flowbite-react";
-import { ArrowDown, ArrowUp, CircleAlert, Search } from "lucide-react";
+import { CircleAlert, Search } from "lucide-react";
 import { useState } from "react";
 import { errorText } from "../lib/ipc";
 import { useExporterStore } from "../stores/exporterStore";
+import SortHeader, { type Sort } from "./SortHeader";
 
 const ROW_BY_ROW = {
   always: { label: "Row by row", why: "Slower to copy: it has an XML or image column." },
   maybe: { label: "May copy row by row", why: "Slower to copy if any value is over 64 KB. It stores enough long data to have one." },
 };
-
-type Sort = { by: "name" | "rows"; descending: boolean };
-
-function SortHeader({ by, label, sort, onSort, className = "" }: {
-  by: Sort["by"];
-  label: string;
-  sort: Sort;
-  onSort: (sort: Sort) => void;
-  className?: string;
-}) {
-  const active = sort.by === by;
-  const Arrow = sort.descending ? ArrowDown : ArrowUp;
-  return (
-    <th
-      scope="col"
-      aria-sort={active ? (sort.descending ? "descending" : "ascending") : undefined}
-      className={`px-3 py-2 font-medium ${className}`}
-    >
-      <button
-        type="button"
-        className="inline-flex cursor-pointer items-center gap-1 rounded-lg hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
-        onClick={() => onSort({ by, descending: active ? !sort.descending : by === "rows" })}
-      >
-        {label}
-        <Arrow aria-hidden="true" className={`size-3.5 ${active ? "" : "invisible"}`} />
-      </button>
-    </th>
-  );
-}
 
 export default function TableList() {
   const loaded = useExporterStore((s) => s.tablesFor === s.source);
@@ -46,7 +18,7 @@ export default function TableList() {
   const toggle = useExporterStore((s) => s.toggle);
   const setAll = useExporterStore((s) => s.setAll);
   const [query, setQuery] = useState("");
-  const [sort, setSort] = useState<Sort>({ by: "name", descending: false });
+  const [sort, setSort] = useState<Sort<"name" | "rows">>({ by: "name", descending: false });
 
   const tables = loaded ? all : [];
   const q = query.trim().toLowerCase();

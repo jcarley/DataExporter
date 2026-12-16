@@ -126,7 +126,7 @@ const loaded = () => ({ tablesFor: useExporterStore.getState().source });
 
 it("refresh copies the ticked tables and saves nothing", async () => {
   useExporterStore.setState({ tables: [table("A"), table("B")], unticked: new Set(["dbo.B"]), ...loaded() });
-  m.startRefresh.mockResolvedValue({ skipped: [], tablesCopied: 1, rowsCopied: 1, tablesSkipped: [], tablesRowByRow: [] });
+  m.startRefresh.mockResolvedValue({ skipped: [], tablesCopied: 1, rowsCopied: 1, tablesSkipped: [], tablesRowByRow: [], tables: [], copyMillis: 0 });
   await useExporterStore.getState().refresh();
   const s = useExporterStore.getState();
   expect(m.startRefresh).toHaveBeenCalledWith(s.source, s.destination, ["dbo.A"]);
@@ -252,7 +252,7 @@ it("refresh folds progress events into a small state and unlistens", async () =>
     emit({ kind: "tableStarted", table: "dbo.A", rowCount: 30000, rowByRow: false });
     emit({ kind: "tableRows", table: "dbo.A", rows: 10000 });
     emit({ kind: "tableRows", table: "dbo.A", rows: 20000 });
-    return { skipped: [], tablesCopied: 0, rowsCopied: 0, tablesSkipped: [], tablesRowByRow: [] };
+    return { skipped: [], tablesCopied: 0, rowsCopied: 0, tablesSkipped: [], tablesRowByRow: [], tables: [], copyMillis: 0 };
   });
   await useExporterStore.getState().refresh();
   const run = useExporterStore.getState().run;

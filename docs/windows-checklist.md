@@ -26,7 +26,8 @@ Tick each item. Part 1 runs on the Mac with Docker; part 2 on the Windows laptop
 - [ ] Refresh from the real test database into local, with the destination using Windows authentication. Objects that can't be created (linked-server views/procs) are listed as skipped. Spot-check row counts of a few tables against test.
 - [ ] During Copy data, up to four tables show at once, each with a bar that fills, and the finished count ends at the total. Note how long `Data finished in` in the log says it took.
 - [ ] In the table list, tables with an `xml` or `image` column say "Row by row" and ones that could hold a value over 64 KB say "May copy row by row". Compare them with the summary after a refresh.
-- [ ] A refresh that includes a table with `xml` or large values lists it under "Copied row by row (large values)" in the summary.
+- [ ] A refresh that includes a table with an `xml` or `image` column, or large values, marks it "row by row" in the summary's table list.
+- [ ] The summary lists every copied table with its rows, size and time, slowest first. Compare a big table's size with "Data space" in SSMS (table Properties, Storage).
 - [ ] Disconnect the VPN or network during Copy data: the run fails with a connection error within about five minutes instead of staying on "In progress".
 - [ ] **Show log file** opens Explorer on the log (`%USERPROFILE%\.dataexporter\logs\refresh-*.log`), and the log has no password in it.
 - [ ] **Logs** in the menu lists that run with the right date, time and outcome; **Copy** puts the log on the clipboard; **Open logs folder** opens Explorer in `%USERPROFILE%\.dataexporter\logs`.

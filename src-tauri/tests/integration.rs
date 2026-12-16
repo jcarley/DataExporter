@@ -268,9 +268,17 @@ async fn same_on_both(sql: &str) {
 #[tokio::test]
 #[ignore]
 async fn refresh_falls_back_mid_stream_without_duplicates() {
-    let (r, log) = refresh_with(&dest(), &["dbo.Notes", "dbo.NoteTags"]).await;
+    // Makes the bulk attempt take 4 seconds, far longer than the inserts that follow.
+    let hook = |e: RefreshEvent| {
+        if matches!(&e, RefreshEvent::TableStarted { table, row_by_row: false, .. } if table == "dbo.Notes") {
+            std::thread::sleep(std::time::Duration::from_secs(4));
+        }
+    };
+    let (r, log) = refresh_hooked(&source(), &dest(), &["dbo.Notes", "dbo.NoteTags"], hook).await;
     let s = r.unwrap();
     assert_eq!(s.tables_row_by_row, ["dbo.Notes"], "{s:?}");
+    let notes = s.tables.iter().find(|t| t.table == "dbo.Notes").unwrap();
+    assert!(notes.millis >= 4000, "the failed bulk attempt isn't in the time: {notes:?}");
     assert!(log.contains("dbo.Notes: 5000 rows via bulk → insert (value over 64 KB: ") && log.contains("exceed column limit"), "{log}");
     assert_eq!(local("SELECT CAST(COUNT(*) AS bigint) FROM dbo.Notes").await, 5000);
     assert_eq!(local("SELECT CAST(MAX(Id) AS bigint) FROM dbo.Notes").await, 5001);
@@ -419,6 +427,16 @@ async fn refresh_copies_four_tables_at_once_then_row_by_row_ones_singly() {
     assert_eq!(deferred, ["dbo.Notes"]);
     assert_eq!(finished[6..], ["dbo.Documents", "dbo.Notes"]);
     assert_eq!(rows_total, s.rows_copied);
+
+    assert_eq!(s.tables.iter().map(|t| t.table.as_str()).collect::<Vec<_>>(), finished);
+    assert!(s.copy_millis > 0 && s.tables.iter().all(|t| t.millis <= s.copy_millis), "{s:?}");
+    for t in &s.tables {
+        // SQL Server's own figure for the same thing, from a different view.
+        let want = local(&format!(
+            "SELECT CAST(SUM(in_row_data_page_count + lob_used_page_count + row_overflow_used_page_count) * 8192 AS bigint) \
+             FROM sys.dm_db_partition_stats WHERE object_id = OBJECT_ID('{}') AND index_id IN (0, 1)", t.table)).await;
+        assert!(want > 0 && t.bytes == want, "{}: {} vs {want}", t.table, t.bytes);
+    }
     for t in tables {
         let q = format!("SELECT CAST(COUNT(*) AS bigint) FROM {}", t.replace("Order Lines", "[Order Lines]"));
         assert_eq!(local(&q).await, scalar(&source(), "SeedDb", &q).await, "{t}");

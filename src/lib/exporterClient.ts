@@ -48,12 +48,23 @@ export interface SkippedObject {
   error: string;
 }
 
+export interface CopiedTable {
+  table: string;
+  rows: number;
+  /** What the rows take up in the destination, without nonclustered indexes. */
+  bytes: number;
+  millis: number;
+}
+
 export interface RunSummary {
   skipped: SkippedObject[];
   tablesCopied: number;
   rowsCopied: number;
   tablesSkipped: string[];
   tablesRowByRow: string[];
+  tables: CopiedTable[];
+  /** Less than the tables' sum, as several copy at once. */
+  copyMillis: number;
 }
 
 export const checkSqlpackage = () => call<string | null>("check_sqlpackage");
