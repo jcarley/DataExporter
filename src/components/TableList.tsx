@@ -39,6 +39,9 @@ export default function TableList() {
           Select none
         </Button>
       </div>
+      <p className="border-b border-border px-3 py-2 text-sm text-muted">
+        Every table's structure is copied. Untick a table to leave its data behind, such as large audit or log tables.
+      </p>
       {error && (
         <p role="alert" className="flex items-center gap-1.5 border-b border-border px-3 py-2 text-sm text-danger">
           <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
@@ -51,9 +54,7 @@ export default function TableList() {
       <table className="w-full text-sm">
         <thead>
           <tr className="border-b border-border text-left text-xs font-medium text-muted">
-            <th scope="col" className="w-10 px-3 py-2">
-              <span className="sr-only">Include</span>
-            </th>
+            <th scope="col" className="w-24 px-3 py-2 font-medium">Copy data</th>
             <th scope="col" className="px-3 py-2 font-medium">Table</th>
             <th scope="col" className="px-3 py-2 text-right font-medium">Rows</th>
           </tr>
@@ -71,7 +72,7 @@ export default function TableList() {
         </tbody>
       </table>
       <p className="border-t border-border px-3 py-2 text-xs text-muted">
-        {selected} of {tables.length} tables selected
+        Copying data for {selected} of {tables.length} tables
       </p>
     </section>
   );

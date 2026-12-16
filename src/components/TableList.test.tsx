@@ -26,11 +26,17 @@ describe("TableList", () => {
     expect(screen.getByText("12,345")).toBeVisible();
   });
 
+  it("says the ticks only control data", () => {
+    render(<TableList />);
+    expect(screen.getByRole("columnheader", { name: "Copy data" })).toBeVisible();
+    expect(screen.getByText(/Every table's structure is copied/)).toBeVisible();
+  });
+
   it("unticking updates count", async () => {
     render(<TableList />);
-    expect(screen.getByText("3 of 3 tables selected")).toBeVisible();
+    expect(screen.getByText("Copying data for 3 of 3 tables")).toBeVisible();
     await userEvent.click(screen.getByRole("checkbox", { name: "dbo.Users" }));
-    expect(screen.getByText("2 of 3 tables selected")).toBeVisible();
+    expect(screen.getByText("Copying data for 2 of 3 tables")).toBeVisible();
   });
 
   it("hides a list loaded for a different source and says how to load it", () => {
@@ -49,8 +55,8 @@ describe("TableList", () => {
   it("select none unticks all", async () => {
     render(<TableList />);
     await userEvent.click(screen.getByRole("button", { name: "Select none" }));
-    expect(screen.getByText("0 of 3 tables selected")).toBeVisible();
+    expect(screen.getByText("Copying data for 0 of 3 tables")).toBeVisible();
     await userEvent.click(screen.getByRole("button", { name: "Select all" }));
-    expect(screen.getByText("3 of 3 tables selected")).toBeVisible();
+    expect(screen.getByText("Copying data for 3 of 3 tables")).toBeVisible();
   });
 });
