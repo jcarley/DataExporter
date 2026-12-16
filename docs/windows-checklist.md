@@ -24,6 +24,7 @@ Tick each item. Part 1 runs on the Mac with Docker; part 2 on the Windows laptop
 - [ ] SQL login to the test server: Test connection succeeds.
 - [ ] One connection with "Trust server certificate" unticked: it connects, or fails with an error message. If the app closes instead, the TLS library found no trusted root certificates on this machine (the release build aborts on that panic); report it.
 - [ ] Refresh from the real test database into local, with the destination using Windows authentication. Objects that can't be created (linked-server views/procs) are listed as skipped. Spot-check row counts of a few tables against test.
+- [ ] During Copy data, up to four tables show at once, each with a bar that fills, and the finished count ends at the total. Note how long `Data finished in` in the log says it took.
 - [ ] A refresh that includes a table with `xml` or large values lists it under "Copied row by row (large values)" in the summary.
 - [ ] Disconnect the VPN or network during Copy data: the run fails with a connection error within about five minutes instead of staying on "In progress".
 - [ ] **Show log file** opens Explorer on the log (`%USERPROFILE%\.dataexporter\logs\refresh-*.log`), and the log has no password in it.

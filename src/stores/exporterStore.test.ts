@@ -16,7 +16,7 @@ vi.mock("../lib/exporterClient", () => ({
 
 import * as client from "../lib/exporterClient";
 import type { Connection, Setup } from "../lib/exporterClient";
-import { applyEvent, isDirty, useExporterStore } from "./exporterStore";
+import { applyEvent, isDirty, useExporterStore, type Run } from "./exporterStore";
 
 const m = vi.mocked(client);
 const conn = (server: string): Connection => ({ server, database: "d", auth: "sql", trustServerCertificate: false });
@@ -248,7 +248,8 @@ it("refresh folds progress events into a small state and unlistens", async () =>
     emit({ kind: "step", step: "schema" });
     emit({ kind: "schemaProgress", done: 1, total: 2 });
     emit({ kind: "step", step: "data" });
-    emit({ kind: "tableStarted", table: "dbo.A", index: 1, total: 2, rowCount: 30000 });
+    emit({ kind: "dataStarted", tables: 2, rows: 30000 });
+    emit({ kind: "tableStarted", table: "dbo.A", rowCount: 30000, rowByRow: false });
     emit({ kind: "tableRows", table: "dbo.A", rows: 10000 });
     emit({ kind: "tableRows", table: "dbo.A", rows: 20000 });
     return { skipped: [], tablesCopied: 0, rowsCopied: 0, tablesSkipped: [], tablesRowByRow: [] };
@@ -257,9 +258,29 @@ it("refresh folds progress events into a small state and unlistens", async () =>
   const run = useExporterStore.getState().run;
   expect(run.step).toBe("data");
   expect(run.schema).toEqual({ done: 1, total: 2 });
-  expect(run.table).toEqual({ name: "dbo.A", index: 1, total: 2, rowCount: 30000, rows: 20000 });
-  expect(Object.values(run).some(Array.isArray)).toBe(false);
+  expect(run.data).toEqual({ done: 0, total: 2, rows: 0, rowCount: 30000 });
+  expect(run.copying).toEqual([{ name: "dbo.A", rows: 20000, rowCount: 30000, rowByRow: false }]);
   expect(unlisten).toHaveBeenCalled();
+});
+
+it("tables copied at once keep their place; a deferred one isn't counted until it finishes", () => {
+  const start = (table: string, rowByRow = false): client.RefreshEvent => ({ kind: "tableStarted", table, rowCount: 10, rowByRow });
+  const fold = (run: Run, ...events: client.RefreshEvent[]) => events.reduce(applyEvent, run);
+  const names = (run: Run) => run.copying?.map((t) => t?.name ?? null);
+
+  let run = fold({ status: "running" }, { kind: "dataStarted", tables: 4, rows: 40 }, start("A"), start("B"), start("C"));
+  run = fold(run, { kind: "tableRows", table: "B", rows: 7 }, { kind: "tableFinished", table: "A", rows: 11 }, start("D"));
+  expect(names(run)).toEqual(["D", "B", "C"]);
+  expect(run.copying?.[1]?.rows).toBe(7);
+  expect(run.data).toMatchObject({ done: 1, rows: 11 });
+
+  run = fold(run, { kind: "tableDeferred", table: "B" }, { kind: "tableFinished", table: "C", rows: 10 }, { kind: "tableFinished", table: "D", rows: 10 });
+  expect(names(run)).toEqual([null, null, null]);
+  expect(run.data).toMatchObject({ done: 3, rows: 31 });
+
+  run = fold(run, start("B", true), { kind: "tableFinished", table: "B", rows: 10 });
+  expect(run.copying).toEqual([null, null, null]);
+  expect(run.data).toMatchObject({ done: 4, rows: 41 });
 });
 
 it("logFile event sets the log path, null included", () => {

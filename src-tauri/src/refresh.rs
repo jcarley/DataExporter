@@ -7,10 +7,11 @@ use crate::model::{Connection, quote_ident};
 use crate::script::{self, Batch};
 use crate::runlog::RunLog;
 use crate::sqlpackage;
-use futures_util::TryStreamExt;
+use futures_util::{TryStreamExt, future::try_join_all};
 use serde::Serialize;
+use std::cmp::Reverse;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::Instant;
 use tiberius::{ColumnData, Query, SqlBulkCopyOption, TokenRow};
 
@@ -30,10 +31,15 @@ pub enum Step {
 pub enum RefreshEvent {
     Step { step: Step },
     SchemaProgress { done: usize, total: usize },
-    /// `index` is 1-based.
-    TableStarted { table: String, index: usize, total: usize, row_count: i64 },
+    /// What the data step will copy: tables the schema step created, and their approximate rows.
+    DataStarted { tables: usize, rows: i64 },
+    /// Up to `COPIES` tables are between this and `TableFinished` or `TableDeferred` at once.
+    TableStarted { table: String, row_count: i64, row_by_row: bool },
     /// Emitted at most every 10,000 rows and at table end.
     TableRows { table: String, rows: u64 },
+    TableFinished { table: String, rows: u64 },
+    /// Bulk copy hit a value over 64 KB; the table starts again from zero, row by row, after the others.
+    TableDeferred { table: String },
     /// First event of every run; `path` is `None` when the log couldn't be written.
     LogFile { path: Option<String> },
 }
@@ -82,10 +88,10 @@ pub async fn run(
 
     let started = Instant::now();
     let log = Mutex::new(log);
-    let say = |text: &str| log.lock().unwrap_or_else(|p| p.into_inner()).line(text);
+    let say = |text: &str| lock(&log).line(text);
     let current = Mutex::new(None::<(Step, Instant)>);
     let end_step = || {
-        if let Some((step, t)) = current.lock().unwrap_or_else(|p| p.into_inner()).take() {
+        if let Some((step, t)) = lock(&current).take() {
             say(&format!("{step:?} finished in {:.1?}", t.elapsed()));
         }
     };
@@ -93,7 +99,7 @@ pub async fn run(
     let emit = |e: RefreshEvent| {
         if let RefreshEvent::Step { step } = e {
             end_step();
-            *current.lock().unwrap_or_else(|p| p.into_inner()) = Some((step, Instant::now()));
+            *lock(&current) = Some((step, Instant::now()));
         }
         if logged(&e) {
             say(&format!("{e:?}"));
@@ -186,48 +192,18 @@ async fn run_inner(
     dst.simple_query(format!("ALTER DATABASE {q} SET RECOVERY SIMPLE")).await.map_err(|e| fail("schema", None, e))?.into_results().await.map_err(|e| fail("schema", None, e))?;
 
     emit(RefreshEvent::Step { step: Step::Data });
-    let total = selected.len();
-    for (i, t) in selected.iter().enumerate() {
-        if !exists(&mut dst, &t.quoted, "U").await.map_err(|e| fail("data", Some(&t.key), e))? {
+    let mut tables = Vec::new();
+    for t in &selected {
+        if exists(&mut dst, &t.quoted, "U").await.map_err(|e| fail("data", Some(&t.key), e))? {
+            tables.push(t);
+        } else {
             say(&format!("{}: not in the destination after the schema step; skipped", t.key));
             summary.tables_skipped.push(t.key.clone());
-            continue;
         }
-        emit(RefreshEvent::TableStarted { table: t.key.clone(), index: i + 1, total, row_count: t.row_count });
-        let started = Instant::now();
-        let f = |e: &dyn std::fmt::Display| fail("data", Some(&t.key), e);
-        // One block, so every failure below reaches the column report.
-        let copied: Result<(u64, String), AppError> = async {
-            if t.has_xml {
-                say(&format!("{}: copying via insert (xml column)", t.key));
-                summary.tables_row_by_row.push(t.key.clone());
-                return Ok((insert_table(&mut src, &mut dst, t, emit).await.map_err(|e| f(&e))?, "insert (xml column)".to_string()));
-            }
-            say(&format!("{}: copying via bulk", t.key));
-            match copy_table(&mut src, &mut dst, t, emit).await {
-                Ok(n) => Ok((n, "bulk".to_string())),
-                Err(e) if is_too_large(&e) => {
-                    say(&format!("{}: bulk copy hit a value over 64 KB ({e}); starting again with inserts", t.key));
-                    // The source stream and the bulk load are mid-flight: start again on fresh connections.
-                    src = db::connect(source, &source.database).await.map_err(|e| f(&e))?;
-                    dst = db::connect(dest, &dest.database).await.map_err(|e| f(&e))?;
-                    summary.tables_row_by_row.push(t.key.clone());
-                    Ok((insert_table(&mut src, &mut dst, t, emit).await.map_err(|e| f(&e))?, format!("bulk → insert (value over 64 KB: {e})")))
-                }
-                Err(e) => Err(f(&e)),
-            }
-        }
-        .await;
-        let (rows, path) = match copied {
-            Ok(v) => v,
-            Err(e) => {
-                describe_table(source, t, say).await;
-                return Err(e);
-            }
-        };
-        say(&format!("{}: {rows} rows via {path} in {:.1?}", t.key, started.elapsed()));
-        summary.tables_copied += 1;
-        summary.rows_copied += rows;
+    }
+    if let Err((t, e)) = copy_data(source, dest, &mut src, &mut dst, &tables, &mut summary, emit, say).await {
+        describe_table(source, t, say).await;
+        return Err(e);
     }
 
     emit(RefreshEvent::Step { step: Step::Sequences });
@@ -236,6 +212,90 @@ async fn run_inner(
     emit(RefreshEvent::Step { step: Step::Cleanup });
     tmp.close().map_err(|e| fail("cleanup", None, e))?;
     Ok(summary)
+}
+
+/// Tables copied at once. Each takes one connection to either server.
+const COPIES: usize = 4;
+
+/// Copies the tables' rows: bulk copies `COPIES` at a time, largest first so none is left running alone at the end,
+/// then the row-by-row ones singly, as switching a table's constraints off and on locks the tables it references.
+/// The first failure drops the other copies. `src` and `dst` are the run's own connections.
+#[allow(clippy::too_many_arguments)]
+async fn copy_data<'a>(
+    source: &Connection,
+    dest: &Connection,
+    src: &mut Client,
+    dst: &mut Client,
+    tables: &[&'a Table],
+    summary: &mut RunSummary,
+    emit: &(impl Fn(RefreshEvent) + Sync),
+    say: &(impl Fn(&str) + Sync),
+) -> Result<(), (&'a Table, AppError)> {
+    emit(RefreshEvent::DataStarted { tables: tables.len(), rows: tables.iter().map(|t| t.row_count).sum() });
+    let (xml, mut bulk): (Vec<&Table>, Vec<&Table>) = tables.iter().partition(|t| t.has_xml);
+    bulk.sort_by_key(|t| Reverse(t.row_count));
+    let workers = COPIES.min(bulk.len());
+    let queue = Mutex::new(bulk.into_iter());
+    // Each with how it got here, for the log.
+    let row_by_row = Mutex::new(xml.into_iter().map(|t| (t, "insert (xml column)".to_string())).collect::<Vec<_>>());
+    let summary = Mutex::new(summary);
+    let started = |t: &Table, row_by_row| {
+        emit(RefreshEvent::TableStarted { table: t.key.clone(), row_count: t.row_count, row_by_row });
+        Instant::now()
+    };
+    let finished = |t: &Table, rows, path: &str, since: Instant| {
+        say(&format!("{}: {rows} rows via {path} in {:.1?}", t.key, since.elapsed()));
+        emit(RefreshEvent::TableFinished { table: t.key.clone(), rows });
+        let mut s = lock(&summary);
+        s.tables_copied += 1;
+        s.rows_copied += rows;
+    };
+
+    let next = || lock(&queue).next();
+    // shortcut: the copies share one CPU core, which tops out near 400,000 small rows a second (measured on an M-series Mac);
+    // spawn them as tasks if the network and both servers are ever faster than that.
+    try_join_all((0..workers).map(|_| async {
+        let mut conns = None;
+        while let Some(t) = next() {
+            let since = started(t, false);
+            say(&format!("{}: copying via bulk", t.key));
+            let (src, dst) = match &mut conns {
+                Some(pair) => pair,
+                none => none.insert(connect_both(source, dest).await.map_err(|e| (t, fail("data", Some(&t.key), e)))?),
+            };
+            match copy_table(src, dst, t, emit).await {
+                Ok(rows) => finished(t, rows, "bulk", since),
+                Err(e) if is_too_large(&e) => {
+                    say(&format!("{}: bulk copy hit a value over 64 KB ({e}); starting again with inserts after the other tables", t.key));
+                    // The source stream and the bulk load are mid-flight, so the next table needs fresh connections.
+                    conns = None;
+                    lock(&row_by_row).push((t, format!("bulk → insert (value over 64 KB: {e})")));
+                    emit(RefreshEvent::TableDeferred { table: t.key.clone() });
+                }
+                Err(e) => return Err((t, fail("data", Some(&t.key), e))),
+            }
+        }
+        Ok(())
+    }))
+    .await?;
+
+    let row_by_row = std::mem::take(&mut *lock(&row_by_row));
+    for (t, path) in row_by_row {
+        let since = started(t, true);
+        say(&format!("{}: copying via {path}", t.key));
+        lock(&summary).tables_row_by_row.push(t.key.clone());
+        let rows = insert_table(src, dst, t, emit).await.map_err(|e| (t, fail("data", Some(&t.key), e)))?;
+        finished(t, rows, &path, since);
+    }
+    Ok(())
+}
+
+async fn connect_both(source: &Connection, dest: &Connection) -> Result<(Client, Client), AppError> {
+    Ok((db::connect(source, &source.database).await?, db::connect(dest, &dest.database).await?))
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
 /// Schema progress comes once per batch; the log keeps every 100th and the last (the UI still gets all).

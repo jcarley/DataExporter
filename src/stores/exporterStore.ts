@@ -3,11 +3,22 @@ import * as client from "../lib/exporterClient";
 import type { Connection, RefreshEvent, RunSummary, Setup, Step, TableInfo } from "../lib/exporterClient";
 import { toAppError, type AppError } from "../lib/ipc";
 
+export interface TableCopy {
+  name: string;
+  rows: number;
+  /** Approximate, so `rows` can end above it. */
+  rowCount: number;
+  rowByRow: boolean;
+}
+
 export interface Run {
   status: "idle" | "running" | "done" | "failed";
   step?: Step;
   schema?: { done: number; total: number };
-  table?: { name: string; index: number; total: number; rowCount: number; rows: number };
+  /** `done` and `rows` count finished tables only. */
+  data?: { done: number; total: number; rows: number; rowCount: number };
+  /** Tables being copied now. A finished one leaves a null for the next to fill, so the others keep their place. */
+  copying?: (TableCopy | null)[];
   summary?: RunSummary;
   error?: AppError;
   /** Undefined until the run's first event; null when the log file could not be created. */
@@ -21,10 +32,24 @@ export function applyEvent(run: Run, e: RefreshEvent): Run {
       return { ...run, step: e.step };
     case "schemaProgress":
       return { ...run, schema: { done: e.done, total: e.total } };
-    case "tableStarted":
-      return { ...run, table: { name: e.table, index: e.index, total: e.total, rowCount: e.rowCount, rows: 0 } };
+    case "dataStarted":
+      return { ...run, data: { done: 0, total: e.tables, rows: 0, rowCount: e.rows }, copying: [] };
+    case "tableStarted": {
+      const copying = [...(run.copying ?? [])];
+      const free = copying.indexOf(null);
+      copying[free < 0 ? copying.length : free] = { name: e.table, rows: 0, rowCount: e.rowCount, rowByRow: e.rowByRow };
+      return { ...run, copying };
+    }
     case "tableRows":
-      return run.table?.name === e.table ? { ...run, table: { ...run.table, rows: e.rows } } : run;
+      return { ...run, copying: run.copying?.map((t) => (t?.name === e.table ? { ...t, rows: e.rows } : t)) };
+    case "tableFinished":
+      return {
+        ...run,
+        data: run.data && { ...run.data, done: run.data.done + 1, rows: run.data.rows + e.rows },
+        copying: run.copying?.map((t) => (t?.name === e.table ? null : t)),
+      };
+    case "tableDeferred":
+      return { ...run, copying: run.copying?.map((t) => (t?.name === e.table ? null : t)) };
     case "logFile":
       return { ...run, log: e.path };
     default:

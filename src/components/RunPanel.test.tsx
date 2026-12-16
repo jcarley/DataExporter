@@ -16,7 +16,12 @@ describe("RunPanel", () => {
       status: "running",
       step: "data",
       schema: { done: 120, total: 430 },
-      table: { name: "dbo.Orders", index: 14, total: 62, rowCount: 3400000, rows: 1200000 },
+      data: { done: 14, total: 62, rows: 3000000, rowCount: 18400000 },
+      copying: [
+        { name: "dbo.Orders", rows: 1200000, rowCount: 3400000, rowByRow: false },
+        null,
+        { name: "dbo.Notes", rows: 5, rowCount: 0, rowByRow: true },
+      ],
     });
     render(<RunPanel />);
     const items = screen.getAllByRole("listitem");
@@ -25,8 +30,11 @@ describe("RunPanel", () => {
     expect(items[2]).toHaveTextContent("Create objects 120 / 430Done");
     expect(items[3]).toHaveTextContent("Copy data 14 / 62 tablesIn progress");
     expect(items[4]).toHaveTextContent("Update sequencesWaiting");
-    expect(screen.getByText("dbo.Orders")).toBeVisible();
-    expect(screen.getByText("1,200,000 / 3,400,000 rows")).toBeVisible();
+    const lines = within(screen.getByRole("list", { name: "Copying now" })).getAllByRole("listitem");
+    expect(lines.map((l) => l.textContent)).toEqual(["dbo.Orders1,200,000 / 3,400,000 rows", "dbo.Notesrow by row5 / 0 rows"]);
+    expect(screen.getByRole("progressbar", { name: "dbo.Orders" })).toHaveAttribute("value", "1200000");
+    expect(screen.getByRole("progressbar", { name: "dbo.Notes" })).toHaveAttribute("max", "1");
+    expect(screen.getByText("4,200,005 / 18,400,000 rows in total")).toBeVisible();
   });
 
   it("summary lists skipped objects", () => {
@@ -184,9 +192,16 @@ describe("RunPanel", () => {
     expect(screen.getByText("dbo.Notes")).toBeVisible();
   });
 
-  it("shows the latest row count even when it goes backwards", () => {
-    set({ status: "running", step: "data", table: { name: "dbo.Notes", index: 1, total: 1, rowCount: 100, rows: 5 } });
+  it("keeps the finished count but not the table lines after a failure", () => {
+    set({
+      status: "failed",
+      step: "data",
+      error: failure,
+      data: { done: 2, total: 9, rows: 10, rowCount: 100 },
+      copying: [{ name: "dbo.Orders", rows: 5, rowCount: 10, rowByRow: false }],
+    });
     render(<RunPanel />);
-    expect(screen.getByText("5 / 100 rows")).toBeVisible();
+    expect(screen.getByText("2 / 9 tables")).toBeVisible();
+    expect(screen.queryByRole("progressbar")).toBeNull();
   });
 });

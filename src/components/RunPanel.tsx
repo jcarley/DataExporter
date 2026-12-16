@@ -16,7 +16,7 @@ const LABELS: Record<string, string> = { ...Object.fromEntries(STEPS.map((s) => 
 const n = (v: number) => v.toLocaleString("en-US");
 
 export default function RunPanel() {
-  const { status, step: current, schema, table, summary, error, log } = useExporterStore((s) => s.run);
+  const { status, step: current, schema, data, copying, summary, error, log } = useExporterStore((s) => s.run);
   const [revealFailed, setRevealFailed] = useState(false);
   if (status === "idle") return null;
 
@@ -28,6 +28,8 @@ export default function RunPanel() {
       setRevealFailed(true);
     }
   };
+
+  const tables = copying?.filter((t) => t !== null) ?? [];
 
   // Cleanup follows the last shown step, so every shown step counts as done.
   const currentIdx = current === "cleanup" ? STEPS.length : STEPS.findIndex((s) => s.step === current);
@@ -48,8 +50,8 @@ export default function RunPanel() {
           const progress =
             step === "schema" && schema
               ? `${n(schema.done)} / ${n(schema.total)}`
-              : step === "data" && table
-                ? `${n(table.index)} / ${n(table.total)} tables`
+              : step === "data" && data
+                ? `${n(data.done)} / ${n(data.total)} tables`
                 : null;
           return (
             <li key={step} className="flex items-center gap-2 text-ink">
@@ -78,13 +80,34 @@ export default function RunPanel() {
           )}
         </div>
       )}
-      {status === "running" && table && current === "data" && (
-        <p className="mt-3 text-sm text-muted">
-          <span className="font-mono text-ink">{table.name}</span>{" "}
-          <span className="font-mono">
-            {n(table.rows)} / {n(table.rowCount)} rows
-          </span>
-        </p>
+      {status === "running" && current === "data" && data && tables.length > 0 && (
+        <div className="mt-4 border-t border-border pt-3">
+          <p className="flex justify-between gap-4 text-xs text-muted">
+            <span>Copying now</span>
+            <span className="font-mono">
+              {n(tables.reduce((sum, t) => sum + t.rows, data.rows))} / {n(data.rowCount)} rows in total
+            </span>
+          </p>
+          <ul aria-label="Copying now" className="mt-2 space-y-2 font-mono text-code">
+            {tables.map((t) => (
+              <li key={t.name} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_16rem] items-center gap-4">
+                <span className="flex min-w-0 items-baseline gap-2 text-ink">
+                  <span className="truncate" title={t.name}>{t.name}</span>
+                  {t.rowByRow && <span className="shrink-0 font-sans text-xs text-muted">row by row</span>}
+                </span>
+                <progress
+                  aria-label={t.name}
+                  value={t.rows}
+                  max={Math.max(t.rowCount, 1)}
+                  className="h-1.5 w-full appearance-none overflow-hidden rounded-full bg-wash [&::-webkit-progress-bar]:bg-wash [&::-webkit-progress-value]:bg-primary"
+                />
+                <span className="text-right text-muted">
+                  {n(t.rows)} / {n(t.rowCount)} rows
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       {status === "done" && summary && (
         <div role="status" className="mt-4 space-y-3 border-t border-border pt-4 text-sm">

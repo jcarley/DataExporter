@@ -33,8 +33,12 @@ export type Step = "extract" | "drop" | "schema" | "data" | "sequences" | "clean
 export type RefreshEvent =
   | { kind: "step"; step: Step }
   | { kind: "schemaProgress"; done: number; total: number }
-  | { kind: "tableStarted"; table: string; index: number; total: number; rowCount: number }
+  | { kind: "dataStarted"; tables: number; rows: number }
+  | { kind: "tableStarted"; table: string; rowCount: number; rowByRow: boolean }
   | { kind: "tableRows"; table: string; rows: number }
+  | { kind: "tableFinished"; table: string; rows: number }
+  /** A value was too large for bulk copy; the table starts again later, row by row. */
+  | { kind: "tableDeferred"; table: string }
   | { kind: "logFile"; path: string | null };
 
 export interface SkippedObject {

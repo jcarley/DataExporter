@@ -374,6 +374,66 @@ async fn data_failure_logs_path_and_columns_without_values() {
 
 #[tokio::test]
 #[ignore]
+async fn refresh_copies_four_tables_at_once_then_row_by_row_ones_singly() {
+    let tables = ["dbo.Customer", "dbo.Order Lines", "dbo.AuditLog", "dbo.Invoice", "dbo.AllTypes", "dbo.NoteTags", "dbo.Documents", "dbo.Notes"];
+    let events = std::sync::Mutex::new(Vec::new());
+    let s = refresh_hooked(&source(), &dest(), &tables, |e| events.lock().unwrap().push(e)).await.0.unwrap();
+    assert_eq!(s.tables_copied, tables.len(), "{s:?}");
+
+    let (mut open, mut most, mut finished, mut deferred, mut rows_total) = (Vec::new(), 0, Vec::new(), Vec::new(), 0);
+    for e in events.into_inner().unwrap() {
+        match e {
+            RefreshEvent::DataStarted { tables: n, .. } => assert_eq!(n, tables.len()),
+            RefreshEvent::TableStarted { table, row_by_row, .. } => {
+                assert!(!row_by_row || open.is_empty(), "{table} started beside {open:?}");
+                open.push(table);
+                most = most.max(open.len());
+            }
+            RefreshEvent::TableFinished { table, rows } => {
+                open.retain(|t| *t != table);
+                finished.push(table);
+                rows_total += rows;
+            }
+            RefreshEvent::TableDeferred { table } => {
+                open.retain(|t| *t != table);
+                deferred.push(table);
+            }
+            _ => {}
+        }
+    }
+    assert_eq!((most, open.len()), (4, 0));
+    assert_eq!(deferred, ["dbo.Notes"]);
+    assert_eq!(finished[6..], ["dbo.Documents", "dbo.Notes"]);
+    assert_eq!(rows_total, s.rows_copied);
+    for t in tables {
+        let q = format!("SELECT CAST(COUNT(*) AS bigint) FROM {}", t.replace("Order Lines", "[Order Lines]"));
+        assert_eq!(local(&q).await, scalar(&source(), "SeedDb", &q).await, "{t}");
+    }
+}
+
+#[tokio::test]
+#[ignore]
+async fn one_failed_table_fails_the_run_and_is_named() {
+    // Smaller than Order Lines, so both are being copied when Customer fails.
+    let hook = |e: RefreshEvent| {
+        if matches!(&e, RefreshEvent::DataStarted { .. }) {
+            std::thread::spawn(|| {
+                tokio::runtime::Runtime::new().unwrap().block_on(exec(&dest(), "SeedLocal", "ALTER TABLE dbo.Customer ADD Broken int NOT NULL"))
+            })
+            .join()
+            .unwrap();
+        }
+    };
+    let (r, log) = refresh_hooked(&source(), &dest(), &["dbo.Customer", "dbo.Order Lines", "dbo.Documents"], hook).await;
+    match r {
+        Err(AppError::RefreshFailed { step, table, .. }) => assert_eq!((step.as_str(), table.as_deref()), ("data", Some("dbo.Customer"))),
+        other => panic!("{other:?}"),
+    }
+    assert!(log.contains("dbo.Customer: source columns") && !log.contains("dbo.Documents: copying"), "{log}");
+}
+
+#[tokio::test]
+#[ignore]
 async fn refresh_rejects_unknown_table() {
     match refresh_with(&dest(), &["dbo.NoSuchTable"]).await.0 {
         Err(AppError::RefreshFailed { step, table, .. }) => assert_eq!((step.as_str(), table.as_deref()), ("data", Some("dbo.NoSuchTable"))),
