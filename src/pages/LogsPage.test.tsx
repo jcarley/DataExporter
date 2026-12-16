@@ -13,9 +13,9 @@ vi.mock("../lib/exporterClient", () => ({
 }));
 
 const entries: LogEntry[] = [
-  { name: "refresh-2026-12-14-154210.log", outcome: "failed", size: 10 },
-  { name: "refresh-2026-12-13-090300.log", outcome: "succeeded", size: 20 },
-  { name: "refresh-2026-12-12-080000.log", outcome: "unfinished", size: 5 },
+  { name: "refresh-2026-12-14-154210.log", outcome: "failed" },
+  { name: "refresh-2026-12-13-090300.log", outcome: "succeeded" },
+  { name: "refresh-2026-12-12-080000.log", outcome: "unfinished" },
 ];
 
 beforeEach(() => {

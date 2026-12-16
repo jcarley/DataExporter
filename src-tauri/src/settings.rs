@@ -1,5 +1,5 @@
 use crate::error::AppError;
-use crate::model::{Connection, Connections, TableInfo};
+use crate::model::{Connection, Connections};
 use age::secrecy::SecretString;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -75,14 +75,6 @@ pub fn save_unticked(dir: &Path, source: &Connection, unticked: &[String]) -> Re
     write_atomic(dir, SELECTIONS, &json)
 }
 
-/// Saved keys that still exist live (case-insensitive), returned in the live casing.
-pub fn applicable_unticked(saved: &[String], live: &[TableInfo]) -> Vec<String> {
-    live.iter()
-        .map(TableInfo::key)
-        .filter(|k| saved.iter().any(|s| s.eq_ignore_ascii_case(k)))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,10 +93,6 @@ mod tests {
 
     fn both() -> Connections {
         Connections { source: conn("srvA.example", "Db1"), destination: conn("localhost", "Local") }
-    }
-
-    fn t(schema: &str, name: &str) -> TableInfo {
-        TableInfo { schema: schema.into(), name: name.into(), row_count: 0 }
     }
 
     #[test]
@@ -161,12 +149,5 @@ mod tests {
         assert!(load_unticked(d.path(), &c).unwrap().is_empty());
         save_unticked(d.path(), &c, &["dbo.A".into()]).unwrap();
         assert_eq!(load_unticked(d.path(), &c).unwrap(), vec!["dbo.A".to_string()]);
-    }
-
-    #[test]
-    fn applicable_unticked_is_case_insensitive() {
-        let live = [t("dbo", "Customer"), t("dbo", "New")];
-        let saved = ["dbo.customer".to_string(), "dbo.Gone".to_string()];
-        assert_eq!(applicable_unticked(&saved, &live), vec!["dbo.Customer".to_string()]);
     }
 }

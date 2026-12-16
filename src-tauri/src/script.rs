@@ -15,25 +15,30 @@ pub fn split(script: &str) -> Vec<Batch> {
     let mut out = Vec::new();
     let mut pending: Option<String> = None;
     let mut buf: Vec<String> = Vec::new();
+    let mut open = Open::Nothing;
 
     for line in script.split_inclusive('\n') {
         let t = line.trim();
-        // Only the SQLCMD commands sqlpackage emits; any other `:` line is SQL (e.g. inside a comment).
-        if let Some(rest) = strip_ci(t, ":setvar ") {
-            let rest = rest.trim();
-            let (name, val) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
-            let val = val.trim();
-            let val = val.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(val);
-            vars.insert(name.to_string(), val.to_string());
-            continue;
+        // Inside a comment or quotes, a command or GO is just text.
+        if open == Open::Nothing {
+            // Only the SQLCMD commands sqlpackage emits; any other `:` line is SQL (e.g. inside a comment).
+            if let Some(rest) = strip_ci(t, ":setvar ") {
+                let rest = rest.trim();
+                let (name, val) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+                let val = val.trim();
+                let val = val.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(val);
+                vars.insert(name.to_string(), val.to_string());
+                continue;
+            }
+            if strip_ci(t, ":on error").is_some() {
+                continue;
+            }
+            if is_go(t) {
+                flush(&mut buf, &mut pending, &mut out);
+                continue;
+            }
         }
-        if strip_ci(t, ":on error").is_some() {
-            continue;
-        }
-        if is_go(t) {
-            flush(&mut buf, &mut pending, &mut out);
-            continue;
-        }
+        open = open.after(line);
         let mut l = line.to_string();
         for (k, v) in &vars {
             l = l.replace(&format!("$({k})"), v);
@@ -42,6 +47,42 @@ pub fn split(script: &str) -> Vec<Batch> {
     }
     flush(&mut buf, &mut pending, &mut out);
     out
+}
+
+/// What is still open at the end of a line.
+#[derive(Clone, Copy, PartialEq)]
+enum Open {
+    Nothing,
+    /// Block comments nest in T-SQL; this is the depth.
+    Comment(u32),
+    /// A string or quoted name, by its closing character.
+    Quote(char),
+}
+
+impl Open {
+    fn after(mut self, line: &str) -> Open {
+        let mut chars = line.chars().peekable();
+        while let Some(c) = chars.next() {
+            let next = chars.peek().copied();
+            let (now, pair) = match (self, c, next) {
+                (Open::Nothing, '-', Some('-')) => return self,
+                (Open::Nothing, '/', Some('*')) => (Open::Comment(1), true),
+                (Open::Nothing, '\'' | '"', _) => (Open::Quote(c), false),
+                (Open::Nothing, '[', _) => (Open::Quote(']'), false),
+                (Open::Comment(n), '/', Some('*')) => (Open::Comment(n + 1), true),
+                (Open::Comment(1), '*', Some('/')) => (Open::Nothing, true),
+                (Open::Comment(n), '*', Some('/')) => (Open::Comment(n - 1), true),
+                // A doubled closing character is an escaped one.
+                (Open::Quote(q), _, _) if c == q => if next == Some(q) { (self, true) } else { (Open::Nothing, false) },
+                _ => (self, false),
+            };
+            self = now;
+            if pair {
+                chars.next();
+            }
+        }
+        self
+    }
 }
 
 fn strip_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
@@ -126,6 +167,22 @@ mod tests {
     fn split_keeps_line_endings_inside_a_batch() {
         let b = split(":setvar X \"v\"\r\nSELECT 'a\r\nb\nc';\r\nGO\r\nSELECT 2;\r\n");
         assert_eq!(b.iter().map(|b| b.sql.as_str()).collect::<Vec<_>>(), ["SELECT 'a\r\nb\nc';", "SELECT 2;"]);
+    }
+
+    #[test]
+    fn split_ignores_go_inside_comments_and_quotes() {
+        for one in ["/* a\nGO\n*/ SELECT 1", "/* /* a */\nGO\n*/ SELECT 1", "SELECT 'it''s\nGO\n'", "SELECT 1 AS [a]]'b\nGO\n]", "/*\n:setvar X 1\n*/ SELECT 1"] {
+            let sql: Vec<_> = split(&format!("{one}\nGO\nSELECT 2")).into_iter().map(|b| b.sql).collect();
+            assert_eq!(sql, [one, "SELECT 2"]);
+        }
+    }
+
+    #[test]
+    fn split_is_not_fooled_by_comment_marks_that_open_nothing() {
+        for one in ["SELECT '/*'", "-- it's /* here", "SELECT 1 AS [/*'], 2 AS \"/*'\"", "SELECT 1 /* it's */"] {
+            let sql: Vec<_> = split(&format!("{one}\nGO\nSELECT 2")).into_iter().map(|b| b.sql).collect();
+            assert_eq!(sql, [one, "SELECT 2"]);
+        }
     }
 
     #[test]

@@ -95,7 +95,6 @@ pub enum Outcome {
 pub struct LogEntry {
     pub name: String,
     pub outcome: Outcome,
-    pub size: u64,
 }
 
 fn outcome(text: &str) -> Outcome {
@@ -127,7 +126,7 @@ pub fn list(dir: &Path) -> std::io::Result<Vec<LogEntry>> {
             let e = e.ok()?;
             let name = e.file_name().into_string().ok().filter(|n| is_log_name(n))?;
             let text = std::fs::read(e.path()).ok()?;
-            Some(LogEntry { outcome: outcome(&String::from_utf8_lossy(&text)), size: text.len() as u64, name })
+            Some(LogEntry { outcome: outcome(&String::from_utf8_lossy(&text)), name })
         })
         .collect();
     // By stem, so `refresh-T-2.log` sorts after `refresh-T.log`.

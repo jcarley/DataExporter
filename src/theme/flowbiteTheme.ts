@@ -70,36 +70,6 @@ export const flowbiteTheme = createTheme({
       },
     },
   },
-  helperText: {
-    root: {
-      base: "mt-0 text-sm",
-      colors: {
-        gray: "text-muted",
-        failure: "text-danger",
-      },
-    },
-  },
-  spinner: {
-    base: "inline animate-spin text-border motion-reduce:animate-none",
-    color: {
-      default: "fill-primary",
-    },
-  },
-  alert: {
-    base: "flex flex-col gap-2 border p-4 text-sm",
-    rounded: "rounded-lg",
-    color: {
-      failure: "border-danger/20 bg-danger-soft text-danger",
-      warning: "border-warning/25 bg-warning-soft text-warning",
-      info: "border-primary/20 bg-primary-soft text-primary-strong",
-    },
-  },
-  card: {
-    root: {
-      base: "flex rounded-xl border border-border bg-paper shadow-none",
-      children: "flex h-full flex-col justify-center gap-5 p-8",
-    },
-  },
 });
 
 /**
@@ -110,6 +80,4 @@ export const flowbiteApplyTheme: ThemeProviderProps["applyTheme"] = {
   textInput: { field: { input: { colors: { failure: "replace" } } } },
   select: { field: { select: { colors: { failure: "replace" }, sizes: { sm: "replace" } } } },
   label: { root: { disabled: "replace" } },
-  alert: { color: { failure: "replace", warning: "replace", info: "replace" } },
-  card: { root: { base: "replace" } },
 };

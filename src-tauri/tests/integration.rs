@@ -523,6 +523,21 @@ async fn refresh_keeps_line_endings_in_code() {
     assert_eq!(strings(&dest(), "SeedLocal", body).await, want);
 }
 
+#[tokio::test]
+#[ignore]
+async fn refresh_keeps_code_with_go_in_a_comment() {
+    let drop = "DROP PROCEDURE IF EXISTS dbo.OldGo";
+    exec(&source(), "SeedDb", drop).await;
+    exec(&source(), "SeedDb", "CREATE PROCEDURE dbo.OldGo AS\n/* old:\nGO\nCREATE TABLE dbo.FromComment (Id int);\nGO\n*/\nSELECT 1 AS One;").await;
+    let body = "SELECT definition FROM sys.sql_modules WHERE object_id = OBJECT_ID('dbo.OldGo')";
+    let want = strings(&source(), "SeedDb", body).await;
+    let r = refresh_with(&dest(), &["dbo.Customer"]).await.0;
+    exec(&source(), "SeedDb", drop).await;
+    let s = r.unwrap();
+    assert_eq!(local("SELECT CAST(COUNT(*) AS bigint) FROM sys.tables WHERE name = 'FromComment'").await, 0, "commented-out SQL ran");
+    assert_eq!(strings(&dest(), "SeedLocal", body).await, want, "{:?}", s.skipped);
+}
+
 // Spike result: tiberius 0.13 implements `IntoSql` for `ColumnData` (column_data.rs), so a source
 // `Row::into_iter()` value binds as a parameter unconverted; no `to_param` is needed. A String over
 // 4000 chars is declared nvarchar(max), Binary is varbinary(max), Xml is xml (column_data.rs type_name).

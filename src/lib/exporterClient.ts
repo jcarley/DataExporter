@@ -79,7 +79,6 @@ export type LogOutcome = "succeeded" | "failed" | "unfinished";
 export interface LogEntry {
   name: string;
   outcome: LogOutcome;
-  size: number;
 }
 
 export const listLogs = () => call<LogEntry[]>("list_logs");
