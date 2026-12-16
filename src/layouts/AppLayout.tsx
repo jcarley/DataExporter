@@ -23,7 +23,8 @@ export default function AppLayout() {
           ))}
         </ul>
       </nav>
-      <main className="min-w-0 overflow-y-auto px-7 pb-8 pt-2">
+      {/* relative: otherwise screen-reader-only text far down a page stretches the window, which then scrolls too. */}
+      <main className="relative min-w-0 overflow-y-auto px-7 pb-8 pt-2">
         <Outlet />
       </main>
     </div>
