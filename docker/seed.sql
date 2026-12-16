@@ -136,6 +136,15 @@ INSERT dbo.Documents (Title, Body) VALUES
   (N'empty', NULL),
   (N'large', N'<doc>' + REPLICATE(CAST(N'z' AS nvarchar(max)), 150000) + N'</doc>');
 GO
+-- image can't go through the bulk copy either: a NULL, an empty, a short and a 200 KB value.
+-- text and ntext, its usual neighbours, aren't allowed in the database's own _SC collation.
+CREATE TABLE dbo.Pictures (Id int IDENTITY(1,1) PRIMARY KEY, Img image NULL,
+  Note ntext COLLATE Latin1_General_CI_AS NULL, Old text COLLATE Latin1_General_CI_AS NULL);
+GO
+INSERT dbo.Pictures (Img, Note, Old) VALUES (NULL, NULL, NULL), (0x, N'', ''), (0x00FF10, N'' + NCHAR(26085), CHAR(233) + CHAR(128)),
+  (CAST(REPLICATE(CAST('xyz' AS varchar(max)), 70000) AS varbinary(max)), REPLICATE(CAST(NCHAR(26085) AS nvarchar(max)), 70000),
+   REPLICATE(CAST(CHAR(233) AS varchar(max)), 70000));
+GO
 -- 5,000 small rows then one 200 KB row: the bulk copy fails mid-stream and falls back to inserts.
 -- Latin holds cp1252 text (e acute, u umlaut, pound, euro) on a few rows, around the big row too.
 -- Id 17 is deleted so the identity gap must be kept.

@@ -58,7 +58,7 @@ pub struct RunSummary {
     pub tables_copied: usize,
     pub rows_copied: u64,
     pub tables_skipped: Vec<String>,
-    /// Copied with INSERTs (an xml column, or a value over 64 KB), in copy order.
+    /// Copied with INSERTs (an xml or image column, or a value over 64 KB), in copy order.
     pub tables_row_by_row: Vec<String>,
 }
 
@@ -166,7 +166,7 @@ async fn run_inner(
     drop(master);
     let selected = resolve_tables(&mut src, tables).await?;
     for t in &selected {
-        say(&format!("source table {}: {} rows{}", t.key, t.row_count, if t.has_xml { ", has an xml column" } else { "" }));
+        say(&format!("source table {}: {} rows{}", t.key, t.row_count, if t.needs_inserts { ", has an xml or image column" } else { "" }));
     }
     let collation = source_collation(&mut src).await?;
     say(&format!("source collation: {collation}"));
@@ -232,12 +232,12 @@ async fn copy_data<'a>(
     say: &(impl Fn(&str) + Sync),
 ) -> Result<(), (&'a Table, AppError)> {
     emit(RefreshEvent::DataStarted { tables: tables.len(), rows: tables.iter().map(|t| t.row_count).sum() });
-    let (xml, mut bulk): (Vec<&Table>, Vec<&Table>) = tables.iter().partition(|t| t.has_xml);
+    let (inserts, mut bulk): (Vec<&Table>, Vec<&Table>) = tables.iter().partition(|t| t.needs_inserts);
     bulk.sort_by_key(|t| Reverse(t.row_count));
     let workers = COPIES.min(bulk.len());
     let queue = Mutex::new(bulk.into_iter());
     // Each with how it got here, for the log.
-    let row_by_row = Mutex::new(xml.into_iter().map(|t| (t, "insert (xml column)".to_string())).collect::<Vec<_>>());
+    let row_by_row = Mutex::new(inserts.into_iter().map(|t| (t, "insert (xml or image column)".to_string())).collect::<Vec<_>>());
     let summary = Mutex::new(summary);
     let started = |t: &Table, row_by_row| {
         emit(RefreshEvent::TableStarted { table: t.key.clone(), row_count: t.row_count, row_by_row });
@@ -379,20 +379,27 @@ fn is_too_large(e: &tiberius::error::Error) -> bool {
 }
 
 fn fail(step: &str, table: Option<&str>, e: impl std::fmt::Display) -> AppError {
-    AppError::RefreshFailed { step: step.into(), table: table.map(Into::into), message: e.to_string(), output: None }
+    let mut message = e.to_string();
+    // tiberius prints the whole value it couldn't send, as `Binary(Some([1, 2]))`; row data must not reach the screen or the log.
+    if let Some(found) = message.find("invalid data type, expecting").and_then(|_| message.find(" but found ")) {
+        let value = message[found..].find('(').map_or(message.len(), |i| found + i);
+        message.truncate(value);
+    }
+    AppError::RefreshFailed { step: step.into(), table: table.map(Into::into), message, output: None }
 }
 
 struct Table {
     key: String,
     quoted: String,
     row_count: i64,
-    /// tiberius 0.13 bulk load sends xml in a form the server rejects, so these tables use inserts.
-    has_xml: bool,
+    /// tiberius 0.13 bulk load sends xml in a form the server rejects and can't send image at all.
+    needs_inserts: bool,
 }
 
 /// Matches `schema.name` keys to source tables and rejects kinds the copy can't handle.
 async fn resolve_tables(src: &mut Client, keys: &[String]) -> Result<Vec<Table>, AppError> {
-    let sql = "SELECT s.name, t.name, CAST(COALESCE((SELECT SUM(p.rows) FROM sys.partitions p \
+    let needs_inserts = db::NEEDS_INSERTS;
+    let sql = format!("SELECT s.name, t.name, CAST(COALESCE((SELECT SUM(p.rows) FROM sys.partitions p \
             WHERE p.object_id = t.object_id AND p.index_id IN (0, 1)), 0) AS bigint), \
           CASE WHEN t.temporal_type = 1 THEN N'temporal history table' \
                WHEN t.temporal_type = 2 THEN N'system-versioned temporal table' \
@@ -400,8 +407,8 @@ async fn resolve_tables(src: &mut Client, keys: &[String]) -> Result<Vec<Table>,
                ELSE (SELECT TOP 1 N'column ' + QUOTENAME(c.name) + N' of type ' + TYPE_NAME(c.user_type_id) FROM sys.columns c \
                      WHERE c.object_id = t.object_id AND (TYPE_NAME(c.user_type_id) IN ('hierarchyid', 'geometry', 'geography') \
                        OR TYPE_NAME(c.system_type_id) = 'sql_variant') ORDER BY c.column_id) END, \
-          CASE WHEN EXISTS (SELECT 1 FROM sys.columns c WHERE c.object_id = t.object_id AND c.is_computed = 0 AND TYPE_NAME(c.system_type_id) = 'xml') THEN 1 ELSE 0 END \
-        FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id WHERE t.is_ms_shipped = 0";
+          CASE WHEN {needs_inserts} THEN 1 ELSE 0 END \
+        FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id WHERE t.is_ms_shipped = 0");
     let rows = src.simple_query(sql).await.map_err(|e| fail("extract", None, e))?.into_first_result().await.map_err(|e| fail("extract", None, e))?;
     keys.iter()
         .map(|key| {
@@ -413,7 +420,7 @@ async fn resolve_tables(src: &mut Client, keys: &[String]) -> Result<Vec<Table>,
                 return Err(fail("data", Some(key), format!("This kind of table isn't supported yet: {reason}.")));
             }
             let (schema, name) = (r.get::<&str, _>(0).unwrap_or_default(), r.get::<&str, _>(1).unwrap_or_default());
-            Ok(Table { key: key.clone(), quoted: format!("{}.{}", quote_ident(schema), quote_ident(name)), row_count: r.get(2).unwrap_or(0), has_xml: r.get::<i32, _>(4) == Some(1) })
+            Ok(Table { key: key.clone(), quoted: format!("{}.{}", quote_ident(schema), quote_ident(name)), row_count: r.get(2).unwrap_or(0), needs_inserts: r.get::<i32, _>(4) == Some(1) })
         })
         .collect()
 }
@@ -675,6 +682,19 @@ mod tests {
         assert!(!is_plain_name(""));
         assert!(!is_plain_name("Latin1; DROP DATABASE x"));
         assert!(!is_plain_name("Latin1]"));
+    }
+
+    #[test]
+    fn failure_message_leaves_out_the_value() {
+        let e = "BULK UPLOAD input failure: invalid data type, expecting Some(VarLenSized(Image)) but found String(Some(\"secret ( but found (\"))";
+        match fail("data", Some("dbo.T"), e) {
+            AppError::RefreshFailed { message, .. } => assert_eq!(message, "BULK UPLOAD input failure: invalid data type, expecting Some(VarLenSized(Image)) but found String"),
+            other => panic!("{other:?}"),
+        }
+        match fail("data", None, "Login (a) failed but found (b)") {
+            AppError::RefreshFailed { message, .. } => assert_eq!(message, "Login (a) failed but found (b)"),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

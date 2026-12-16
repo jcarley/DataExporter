@@ -86,7 +86,7 @@ Progress             Schema ✓ · Data 14/62 tables finished
 ```
 
 - Each connection supports SQL login and Windows integrated auth, plus a "trust server certificate" option (local instances usually have self-signed certs).
-- The table list is loaded from the source with approximate row counts once the source connects.
+- The table list is loaded from the source with approximate row counts once the source connects. Labels mark tables that will be copied row by row (an `xml` or `image` column) or may be (a `(max)` column and at least 9 pages of long-value storage, the least a value over 64 KB needs).
 - Selection persists as the set of **unticked** tables, so tables added in test since the last run appear ticked, and saved names that no longer exist are ignored.
 
 ### Refresh run
@@ -100,7 +100,7 @@ Progress             Schema ✓ · Data 14/62 tables finished
    - the app runs that script itself over `tiberius`, batch by batch (split on `GO`, with the script's SQLCMD variables such as `$(DatabaseName)` substituted and `:setvar`/`:on error` lines handled);
    - a batch that fails is recorded (object name, error) and skipped, and the run continues. Objects that depend on a skipped one will fail in turn and are recorded the same way.
    - At the end, the summary lists every skipped object with its error, so the run is complete but never silently incomplete. A failed `CREATE TABLE` is listed too, and that table's data step is skipped.
-5. Data, up to four tables at once (since 2026-12-16; it was one at a time), largest first, each on its own pair of connections. Tables copied row by row (`xml`, or a value over 64 KB) come last, one at a time. The first failure stops the others. For each selected table:
+5. Data, up to four tables at once (since 2026-12-16; it was one at a time), largest first, each on its own pair of connections. Tables copied row by row (`xml`, `image`, or a value over 64 KB) come last, one at a time. The first failure stops the others. For each selected table:
    - disable the table's foreign key and check constraints (`NOCHECK CONSTRAINT ALL`) and triggers;
    - stream rows from source into a `tiberius` bulk insert, keeping identity values and skipping computed and `rowversion` columns;
    - report row progress.

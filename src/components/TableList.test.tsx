@@ -9,9 +9,9 @@ beforeEach(() =>
     tablesFor: useExporterStore.getState().source,
     tablesError: undefined,
     tables: [
-      { schema: "dbo", name: "Orders", rowCount: 12345 },
-      { schema: "dbo", name: "Users", rowCount: 3 },
-      { schema: "audit", name: "Log", rowCount: 0 },
+      { schema: "dbo", name: "Orders", rowCount: 12345, rowByRow: null },
+      { schema: "dbo", name: "Users", rowCount: 3, rowByRow: null },
+      { schema: "audit", name: "Log", rowCount: 0, rowByRow: null },
     ],
     unticked: new Set(),
   }),
@@ -27,7 +27,7 @@ describe("TableList", () => {
   });
 
   it("sorts by name and by rows, in both directions", async () => {
-    useExporterStore.setState((s) => ({ tables: [...s.tables, { schema: "dbo", name: "Empty", rowCount: 0 }] }));
+    useExporterStore.setState((s) => ({ tables: [...s.tables, { schema: "dbo", name: "Empty", rowCount: 0, rowByRow: null }] }));
     render(<TableList />);
     const names = () => screen.getAllByRole("checkbox").map((c) => c.getAttribute("aria-label"));
     const header = (name: string) => screen.getByRole("columnheader", { name });
@@ -50,6 +50,16 @@ describe("TableList", () => {
     await click("Table");
     expect(names()).toEqual(["dbo.Users", "dbo.Orders", "dbo.Empty", "audit.Log"]);
     expect(header("Table")).toHaveAttribute("aria-sort", "descending");
+  });
+
+  it("labels tables that will or may be copied row by row, and says why", () => {
+    const table = (name: string, rowByRow: "always" | "maybe" | null) => ({ schema: "dbo", name, rowCount: 1, rowByRow });
+    useExporterStore.setState({ tables: [table("Documents", "always"), table("Notes", "maybe"), table("Orders", null)] });
+    render(<TableList />);
+    const row = (name: string) => screen.getByRole("checkbox", { name }).closest("tr");
+    expect(row("dbo.Documents")).toHaveTextContent("dbo.DocumentsRow by row. Slower to copy: it has an XML or image column.");
+    expect(row("dbo.Notes")).toHaveTextContent("May copy row by row. Slower to copy if any value is over 64 KB.");
+    expect(row("dbo.Orders")).not.toHaveTextContent(/row by row/i);
   });
 
   it("says the ticks only control data", () => {

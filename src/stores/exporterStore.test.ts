@@ -26,7 +26,7 @@ const setup = (name: string, server: string, unticked: string[] = []): Setup => 
   destination: conn("localhost"),
   unticked,
 });
-const table = (name: string) => ({ schema: "dbo", name, rowCount: 1 });
+const table = (name: string) => ({ schema: "dbo", name, rowCount: 1, rowByRow: null });
 
 beforeEach(() => {
   vi.resetAllMocks();

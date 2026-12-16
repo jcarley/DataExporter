@@ -25,6 +25,7 @@ Tick each item. Part 1 runs on the Mac with Docker; part 2 on the Windows laptop
 - [ ] One connection with "Trust server certificate" unticked: it connects, or fails with an error message. If the app closes instead, the TLS library found no trusted root certificates on this machine (the release build aborts on that panic); report it.
 - [ ] Refresh from the real test database into local, with the destination using Windows authentication. Objects that can't be created (linked-server views/procs) are listed as skipped. Spot-check row counts of a few tables against test.
 - [ ] During Copy data, up to four tables show at once, each with a bar that fills, and the finished count ends at the total. Note how long `Data finished in` in the log says it took.
+- [ ] In the table list, tables with an `xml` or `image` column say "Row by row" and ones that could hold a value over 64 KB say "May copy row by row". Compare them with the summary after a refresh.
 - [ ] A refresh that includes a table with `xml` or large values lists it under "Copied row by row (large values)" in the summary.
 - [ ] Disconnect the VPN or network during Copy data: the run fails with a connection error within about five minutes instead of staying on "In progress".
 - [ ] **Show log file** opens Explorer on the log (`%USERPROFILE%\.dataexporter\logs\refresh-*.log`), and the log has no password in it.
@@ -41,4 +42,4 @@ No fixes planned, just look:
 - Connecting to the test server by IP address needs "Trust server certificate" ticked (certificate IP names aren't validated).
 - "Test connection" against an unreachable host can take a minute or two to fail (no connect timeout yet).
 - "Connection refused" to a local instance usually means TCP/IP is disabled (see the first Windows step).
-- Large values (tiberius 0.13 bulk limits): tables with an `xml` column, or a `varchar(max)`, `nvarchar(max)` or `varbinary(max)` value over 64 KB, are copied row by row with INSERTs. Note which test tables take that path and how long they take.
+- Large values (tiberius 0.13 bulk limits): tables with an `xml` or `image` column, or a `varchar(max)`, `nvarchar(max)` or `varbinary(max)` value over 64 KB, are copied row by row with INSERTs. Note which test tables take that path and how long they take.

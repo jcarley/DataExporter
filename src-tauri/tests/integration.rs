@@ -3,7 +3,7 @@ use dataexporter_lib::refresh::{self, RefreshEvent, RunSummary};
 use dataexporter_lib::{db, sqlpackage};
 use dataexporter_lib::error::AppError;
 use dataexporter_lib::runlog::RunLog;
-use dataexporter_lib::model::{Auth, Connection};
+use dataexporter_lib::model::{Auth, Connection, RowByRow};
 
 fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set; see docker/README.md"))
@@ -57,6 +57,10 @@ async fn lists_seed_tables() {
     let t = db::list_tables(&source()).await.unwrap();
     assert_eq!(t.iter().find(|t| t.key() == "dbo.Customer").unwrap().row_count, 1000);
     assert!(t.iter().any(|t| t.key() == "dbo.Order Lines"));
+    let mark = |key| t.iter().find(|t| t.key() == key).unwrap().row_by_row;
+    assert_eq!((mark("dbo.Documents"), mark("dbo.Pictures")), (Some(RowByRow::Always), Some(RowByRow::Always)));
+    assert_eq!(mark("dbo.Notes"), Some(RowByRow::Maybe));
+    assert_eq!((mark("dbo.Customer"), mark("dbo.NoteTags")), (None, None));
 }
 
 #[tokio::test]
@@ -285,11 +289,21 @@ async fn refresh_falls_back_mid_stream_without_duplicates() {
 async fn refresh_copies_xml_tables() {
     let (r, log) = refresh_with(&dest(), &["dbo.Documents"]).await;
     let s = r.unwrap();
-    assert!(log.contains("dbo.Documents: 4 rows via insert (xml column)"), "{log}");
+    assert!(log.contains("dbo.Documents: 4 rows via insert (xml or image column)"), "{log}");
     assert_eq!(s.tables_row_by_row, ["dbo.Documents"], "{s:?}");
     assert_eq!((s.tables_copied, s.rows_copied), (1, 4), "{s:?}");
     same_on_both("SELECT CONCAT(Id, ' ', Title) FROM dbo.Documents ORDER BY Id").await;
     same_on_both(&hash_lines("dbo.Documents", "CONVERT(varbinary(max), CAST(Body AS nvarchar(max)))")).await;
+}
+
+#[tokio::test]
+#[ignore]
+async fn refresh_copies_image_columns() {
+    let s = refresh_with(&dest(), &["dbo.Pictures"]).await.0.unwrap();
+    assert_eq!((s.tables_row_by_row, s.rows_copied), (vec!["dbo.Pictures".to_string()], 4));
+    same_on_both(&hash_lines("dbo.Pictures", "CONVERT(varbinary(max), Img)")).await;
+    same_on_both(&hash_lines("dbo.Pictures", "CONVERT(varbinary(max), CONVERT(nvarchar(max), Note))")).await;
+    same_on_both(&hash_lines("dbo.Pictures", "CONVERT(varbinary(max), CONVERT(varchar(max), Old))")).await;
 }
 
 #[tokio::test]

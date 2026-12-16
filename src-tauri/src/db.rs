@@ -1,5 +1,5 @@
 use crate::error::AppError;
-use crate::model::{Auth, Connection, TableInfo, parse_server};
+use crate::model::{Auth, Connection, RowByRow, TableInfo, parse_server};
 use crate::sqlpackage::scrub;
 use futures_util::TryStreamExt;
 use socket2::{SockRef, TcpKeepalive};
@@ -70,14 +70,25 @@ pub async fn test_connection(c: &Connection) -> Result<(), AppError> {
     connect(c, &c.database).await.map(drop)
 }
 
+/// SQL condition on a `sys.tables t` row: tiberius 0.13's bulk copy can't send one of its columns' types.
+pub const NEEDS_INSERTS: &str = "EXISTS (SELECT 1 FROM sys.columns c WHERE c.object_id = t.object_id AND c.is_computed = 0 AND TYPE_NAME(c.system_type_id) IN ('xml', 'image'))";
+
 pub async fn list_tables(c: &Connection) -> Result<Vec<TableInfo>, AppError> {
     let mut client = connect(c, &c.database).await?;
-    let sql = "SELECT s.name, t.name, CAST(COALESCE(SUM(p.rows), 0) AS bigint) \
+    // A value over 64 KB fills at least 9 of the 8 KB pages SQL Server keeps long values in (allocation unit type 2).
+    // shortcut: a columnstore table can compress one into fewer and go unmarked; count any page for those if it matters.
+    let sql = format!("SELECT s.name, t.name, CAST(COALESCE(SUM(p.rows), 0) AS bigint), \
+          CASE WHEN {NEEDS_INSERTS} THEN 'always' \
+               WHEN EXISTS (SELECT 1 FROM sys.columns c WHERE c.object_id = t.object_id AND c.is_computed = 0 AND c.max_length = -1) \
+                AND l.pages >= 9 THEN 'maybe' END \
         FROM sys.tables t \
         JOIN sys.schemas s ON s.schema_id = t.schema_id \
         LEFT JOIN sys.partitions p ON p.object_id = t.object_id AND p.index_id IN (0, 1) \
+        LEFT JOIN (SELECT lp.object_id, SUM(a.used_pages) AS pages FROM sys.partitions lp \
+            JOIN sys.allocation_units a ON a.container_id = lp.partition_id AND a.type = 2 \
+            WHERE lp.index_id IN (0, 1) GROUP BY lp.object_id) l ON l.object_id = t.object_id \
         WHERE t.is_ms_shipped = 0 \
-        GROUP BY s.name, t.name ORDER BY s.name, t.name";
+        GROUP BY s.name, t.name, t.object_id, l.pages ORDER BY s.name, t.name");
     let rows = client
         .simple_query(sql)
         .await
@@ -92,6 +103,11 @@ pub async fn list_tables(c: &Connection) -> Result<Vec<TableInfo>, AppError> {
             schema: r.get::<&str, _>(0).unwrap_or_default().to_string(),
             name: r.get::<&str, _>(1).unwrap_or_default().to_string(),
             row_count: r.get::<i64, _>(2).unwrap_or(0),
+            row_by_row: match r.get::<&str, _>(3) {
+                Some("always") => Some(RowByRow::Always),
+                Some(_) => Some(RowByRow::Maybe),
+                None => None,
+            },
         })
         .collect())
 }

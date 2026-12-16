@@ -61,7 +61,7 @@ describe("refresh run dialogs", () => {
     m.onRefreshProgress.mockResolvedValue(() => {});
     m.startRefresh.mockResolvedValue({ skipped: [], tablesCopied: 1, rowsCopied: 1, tablesSkipped: [], tablesRowByRow: [] });
     useExporterStore.setState({
-      tables: [{ schema: "dbo", name: "A", rowCount: 1 }, { schema: "dbo", name: "B", rowCount: 1 }],
+      tables: [{ schema: "dbo", name: "A", rowCount: 1, rowByRow: null }, { schema: "dbo", name: "B", rowCount: 1, rowByRow: null }],
       unticked: new Set(["dbo.B"]),
     });
     render(<RefreshPage />);

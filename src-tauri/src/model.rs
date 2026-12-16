@@ -34,6 +34,18 @@ pub struct TableInfo {
     pub schema: String,
     pub name: String,
     pub row_count: i64,
+    /// `None` when bulk copy will do.
+    pub row_by_row: Option<RowByRow>,
+}
+
+/// Whether a table will be copied with INSERTs, as far as its metadata can tell.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RowByRow {
+    /// It has an xml or image column.
+    Always,
+    /// It stores enough long data to hold a value over 64 KB; only reading the rows would tell.
+    Maybe,
 }
 
 impl TableInfo {
@@ -143,7 +155,7 @@ mod tests {
 
     #[test]
     fn table_key() {
-        let t = TableInfo { schema: "dbo".into(), name: "T".into(), row_count: 1 };
+        let t = TableInfo { schema: "dbo".into(), name: "T".into(), row_count: 1, row_by_row: None };
         assert_eq!(t.key(), "dbo.T");
     }
 

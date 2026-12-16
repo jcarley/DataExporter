@@ -4,6 +4,11 @@ import { useState } from "react";
 import { errorText } from "../lib/ipc";
 import { useExporterStore } from "../stores/exporterStore";
 
+const ROW_BY_ROW = {
+  always: { label: "Row by row", why: "Slower to copy: it has an XML or image column." },
+  maybe: { label: "May copy row by row", why: "Slower to copy if any value is over 64 KB. It stores enough long data to have one." },
+};
+
 type Sort = { by: "name" | "rows"; descending: boolean };
 
 function SortHeader({ by, label, sort, onSort, className = "" }: {
@@ -101,7 +106,18 @@ export default function TableList() {
               <td className="px-3 py-2">
                 <Checkbox aria-label={t.key} checked={!unticked.has(t.key)} onChange={() => toggle(t.key)} />
               </td>
-              <td className="px-3 py-2 font-mono text-[13px] text-ink">{t.key}</td>
+              <td className="px-3 py-2 font-mono text-[13px] text-ink">
+                {t.key}
+                {t.rowByRow && (
+                  <span
+                    title={ROW_BY_ROW[t.rowByRow].why}
+                    className="ml-2 inline-block rounded-lg bg-warning-soft px-2 py-0.5 font-sans text-xs text-warning"
+                  >
+                    {ROW_BY_ROW[t.rowByRow].label}
+                    <span className="sr-only">. {ROW_BY_ROW[t.rowByRow].why}</span>
+                  </span>
+                )}
+              </td>
               <td className="px-3 py-2 text-right font-mono text-[13px] text-ink">{t.rowCount.toLocaleString()}</td>
             </tr>
           ))}

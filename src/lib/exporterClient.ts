@@ -26,6 +26,8 @@ export interface TableInfo {
   schema: string;
   name: string;
   rowCount: number;
+  /** Copied with slow inserts: "always" for an xml or image column, "maybe" when it could hold a value over 64 KB. */
+  rowByRow: "always" | "maybe" | null;
 }
 
 export type Step = "extract" | "drop" | "schema" | "data" | "sequences" | "cleanup";
