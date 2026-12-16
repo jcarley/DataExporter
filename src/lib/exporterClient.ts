@@ -14,9 +14,12 @@ export interface Connection {
   trustServerCertificate: boolean;
 }
 
-export interface Connections {
+export interface Setup {
+  name: string;
   source: Connection;
   destination: Connection;
+  /** `schema.table` of each table whose data is not copied. */
+  unticked: string[];
 }
 
 export interface TableInfo {
@@ -49,10 +52,10 @@ export interface RunSummary {
 
 export const checkSqlpackage = () => call<string | null>("check_sqlpackage");
 export const connectionsExist = () => call<boolean>("connections_exist");
-export const unlockConnections = (password: string) =>
-  call<Connections>("unlock_connections", { password });
-export const saveConnections = (connections: Connections, password?: string) =>
-  call<void>("save_connections", { connections, password });
+export const unlockSetups = (password: string) => call<Setup[]>("unlock_setups", { password });
+/** Replaces every saved setup with these. */
+export const saveSetups = (setups: Setup[], password?: string) =>
+  call<void>("save_setups", { setups, password });
 export const resetConnections = () => call<void>("reset_connections");
 export const loadUnticked = (source: Connection) => call<string[]>("load_unticked", { source });
 export const saveUnticked = (source: Connection, unticked: string[]) =>

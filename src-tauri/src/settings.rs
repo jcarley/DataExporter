@@ -1,6 +1,7 @@
 use crate::error::AppError;
-use crate::model::{Connection, Connections};
+use crate::model::{Connection, Setup};
 use age::secrecy::SecretString;
+use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -24,8 +25,8 @@ pub fn connections_exists(dir: &Path) -> bool {
     dir.join(CONNECTIONS).is_file()
 }
 
-pub fn save_connections(dir: &Path, c: &Connections, password: &str) -> Result<(), AppError> {
-    let json = serde_json::to_vec(c).map_err(|e| internal("serialise connections", e))?;
+pub fn save_setups(dir: &Path, setups: &[Setup], password: &str) -> Result<(), AppError> {
+    let json = serde_json::to_vec(setups).map_err(|e| internal("serialise connections", e))?;
     #[allow(unused_mut)]
     let mut r = age::scrypt::Recipient::new(SecretString::from(password.to_string()));
     #[cfg(test)]
@@ -34,12 +35,27 @@ pub fn save_connections(dir: &Path, c: &Connections, password: &str) -> Result<(
     write_atomic(dir, CONNECTIONS, &enc)
 }
 
-pub fn load_connections(dir: &Path, password: &str) -> Result<Connections, AppError> {
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Saved {
+    Setups(Vec<Setup>),
+    /// Written before setups had names.
+    Single { source: Connection, destination: Connection },
+}
+
+pub fn load_setups(dir: &Path, password: &str) -> Result<Vec<Setup>, AppError> {
     let enc = std::fs::read(dir.join(CONNECTIONS)).map_err(|e| internal("read connections", e))?;
     let id = age::scrypt::Identity::new(SecretString::from(password.to_string()));
     // Any decrypt failure (bad password, tampering, corrupt file) is reported as a wrong password.
     let json = age::decrypt(&id, &enc).map_err(|_| AppError::WrongPassword)?;
-    serde_json::from_slice(&json).map_err(|_| AppError::WrongPassword)
+    match serde_json::from_slice(&json).map_err(|_| AppError::WrongPassword)? {
+        Saved::Setups(setups) => Ok(setups),
+        Saved::Single { source, destination } => {
+            let unticked = load_unticked(dir, &source)?;
+            let name = if source.database.trim().is_empty() { "My setup".into() } else { source.database.trim().to_string() };
+            Ok(vec![Setup { name, source, destination, unticked }])
+        }
+    }
 }
 
 pub fn delete_connections(dir: &Path) -> Result<(), AppError> {
@@ -91,29 +107,50 @@ mod tests {
         }
     }
 
-    fn both() -> Connections {
-        Connections { source: conn("srvA.example", "Db1"), destination: conn("localhost", "Local") }
+    fn setup(name: &str, unticked: &[&str]) -> Setup {
+        Setup {
+            name: name.into(),
+            source: conn("srvA.example", "Db1"),
+            destination: conn("localhost", "Local"),
+            unticked: unticked.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    fn both() -> Vec<Setup> {
+        vec![setup("Full", &[]), setup("No audit", &["dbo.AuditLog"])]
     }
 
     #[test]
-    fn connections_round_trip() {
+    fn setups_round_trip_in_order() {
         let d = tempfile::tempdir().unwrap();
-        save_connections(d.path(), &both(), "pw").unwrap();
+        save_setups(d.path(), &both(), "pw").unwrap();
         assert!(connections_exists(d.path()));
-        assert_eq!(load_connections(d.path(), "pw").unwrap(), both());
+        assert_eq!(load_setups(d.path(), "pw").unwrap(), both());
+    }
+
+    #[test]
+    fn a_file_from_before_names_opens_as_one_setup_with_its_ticks() {
+        let d = tempfile::tempdir().unwrap();
+        let want = setup("Db1", &["dbo.AuditLog"]);
+        save_unticked(d.path(), &want.source, &want.unticked).unwrap();
+        let json = serde_json::to_vec(&serde_json::json!({ "source": want.source, "destination": want.destination })).unwrap();
+        let mut r = age::scrypt::Recipient::new(SecretString::from("pw".to_string()));
+        r.set_work_factor(10);
+        std::fs::write(d.path().join(CONNECTIONS), age::encrypt(&r, &json).unwrap()).unwrap();
+        assert_eq!(load_setups(d.path(), "pw").unwrap(), [want]);
     }
 
     #[test]
     fn wrong_password_is_wrong_password() {
         let d = tempfile::tempdir().unwrap();
-        save_connections(d.path(), &both(), "pw").unwrap();
-        assert_eq!(load_connections(d.path(), "other"), Err(AppError::WrongPassword));
+        save_setups(d.path(), &both(), "pw").unwrap();
+        assert_eq!(load_setups(d.path(), "other"), Err(AppError::WrongPassword));
     }
 
     #[test]
     fn file_holds_no_plaintext() {
         let d = tempfile::tempdir().unwrap();
-        save_connections(d.path(), &both(), "pw").unwrap();
+        save_setups(d.path(), &both(), "pw").unwrap();
         let bytes = std::fs::read(d.path().join("connections.enc")).unwrap();
         let has = |n: &str| bytes.windows(n.len()).any(|w| w == n.as_bytes());
         assert!(!has("Sup3rSecretPw") && !has("srvA.example"));
@@ -122,8 +159,8 @@ mod tests {
     #[test]
     fn delete_keeps_selections() {
         let d = tempfile::tempdir().unwrap();
-        let c = both();
-        save_connections(d.path(), &c, "pw").unwrap();
+        let c = setup("Full", &[]);
+        save_setups(d.path(), std::slice::from_ref(&c), "pw").unwrap();
         save_unticked(d.path(), &c.source, &["dbo.A".into()]).unwrap();
         delete_connections(d.path()).unwrap();
         delete_connections(d.path()).unwrap();

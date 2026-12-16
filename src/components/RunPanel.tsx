@@ -93,12 +93,6 @@ export default function RunPanel() {
             Refresh complete
           </p>
           <p className="text-ink">{`${summary.tablesCopied} tables, ${summary.rowsCopied} rows copied`}</p>
-          {error && (
-            <p className="flex items-center gap-1.5 text-warning">
-              <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
-              {`Your settings couldn't be saved: ${errorText(error)}`}
-            </p>
-          )}
           {summary.skipped.length > 0 && (
             <div className="rounded-lg bg-warning-soft p-3 text-warning">
               <p className="flex items-center gap-1.5 font-semibold">

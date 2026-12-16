@@ -53,4 +53,4 @@ make windows  # build dist-windows/DataExporter.exe from a Mac
 - [docker/README.md](docker/README.md): the two test servers and the integration tests
 - [docs/windows-checklist.md](docs/windows-checklist.md): checks to do by hand on Windows
 
-Saved connections (encrypted), table selections and the last 20 run logs are in `~/.dataexporter`.
+Saved setups (encrypted), table selections and the last 20 run logs are in `~/.dataexporter`.

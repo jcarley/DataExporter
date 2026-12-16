@@ -13,7 +13,7 @@ beforeEach(() => {
   useExporterStore.setState(useExporterStore.getInitialState(), true);
 });
 
-it("connections can't be edited during a run, so the ones saved after it are the ones it used", async () => {
+it("connections can't be edited during a run, so the screen shows what the run uses", async () => {
   useExporterStore.setState({ run: { status: "running" } });
   render(<RefreshPage />);
   const fields = [...screen.getAllByLabelText("Server"), ...screen.getAllByLabelText("Trust server certificate")];

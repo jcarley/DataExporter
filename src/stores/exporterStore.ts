@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import * as client from "../lib/exporterClient";
-import type { Connection, RefreshEvent, RunSummary, Step, TableInfo } from "../lib/exporterClient";
+import type { Connection, RefreshEvent, RunSummary, Setup, Step, TableInfo } from "../lib/exporterClient";
 import { toAppError, type AppError } from "../lib/ipc";
 
 export interface Run {
@@ -51,8 +51,17 @@ interface State {
   tablesFor: Connection | null;
   tablesError?: AppError;
   unticked: Set<string>;
+  /** The database `unticked` belongs to (see `databaseKey`), so retesting a connection keeps the ticks. */
+  untickedFor: string | null;
   run: Run;
-  needsPassword: boolean;
+  /** Saved setups, most recently saved first. */
+  setups: Setup[];
+  /** Name of the open setup; null for one not saved yet. */
+  setup: string | null;
+  /** Goes up each time a setup is opened. */
+  opened: number;
+  /** The name being saved while the user chooses the first password. */
+  pendingSave: string | null;
   startupError?: AppError;
   startup(): Promise<void>;
   unlock(password: string): Promise<void>;
@@ -63,11 +72,44 @@ interface State {
   toggle(key: string): void;
   setAll(ticked: boolean): void;
   refresh(): Promise<void>;
-  savePassword(password: string): Promise<void>;
-  clearNeedsPassword(): void;
+  /** Opens a saved setup, or a blank one for null. */
+  openSetup(name: string | null): Promise<void>;
+  /** Saves what is on screen as `name`; without a known password it sets `pendingSave` instead. */
+  saveSetup(name: string, password?: string): Promise<void>;
+  deleteSetup(): Promise<void>;
+  cancelPendingSave(): void;
 }
 
 const keyOf = (t: TableInfo) => `${t.schema}.${t.name}`;
+/** Matches `selection_key` in `src-tauri/src/settings.rs`. */
+const databaseKey = (c: Connection) => `${c.server}/${c.database}`.toLowerCase();
+
+const sameConnection = (a: Connection, b: Connection) =>
+  a.server === b.server &&
+  a.database === b.database &&
+  a.auth === b.auth &&
+  (a.username ?? "") === (b.username ?? "") &&
+  (a.password ?? "") === (b.password ?? "") &&
+  a.trustServerCertificate === b.trustServerCertificate;
+
+/** Whether the screen differs from the open setup, or from a blank one. */
+export function isDirty(s: State): boolean {
+  const saved = s.setups.find((x) => x.name === s.setup);
+  if (!sameConnection(s.source, saved?.source ?? defaultSource())) return true;
+  if (!sameConnection(s.destination, saved?.destination ?? defaultDestination())) return true;
+  // Ticks on screen for another database aren't this setup's. Saved names that no longer exist don't count.
+  if (!saved || s.untickedFor !== databaseKey(s.source)) return false;
+  const names = new Set(saved.unticked.map((k) => k.toLowerCase()));
+  return s.tables.map(keyOf).some((k) => names.has(k.toLowerCase()) !== s.unticked.has(k));
+}
+
+/** The ticks on screen if they belong to the source's database, else the open setup's, else the last saved for it. */
+async function ticksFor(s: State, source: Connection): Promise<string[]> {
+  const key = databaseKey(source);
+  if (s.untickedFor === key) return [...s.unticked];
+  const saved = s.setups.find((x) => x.name === s.setup);
+  return saved && databaseKey(saved.source) === key ? saved.unticked : client.loadUnticked(source);
+}
 
 export const useExporterStore = create<State>((set, get) => ({
   sqlpackage: "checking",
@@ -77,8 +119,12 @@ export const useExporterStore = create<State>((set, get) => ({
   tables: [],
   tablesFor: null,
   unticked: new Set(),
+  untickedFor: null,
   run: idle(),
-  needsPassword: false,
+  setups: [],
+  setup: null,
+  opened: 0,
+  pendingSave: null,
 
   async startup() {
     set({ startupError: undefined });
@@ -95,14 +141,15 @@ export const useExporterStore = create<State>((set, get) => ({
   },
 
   async unlock(password) {
-    const c = await client.unlockConnections(password);
-    set({ source: c.source, destination: c.destination, lock: "unlocked" });
-    await get().loadTables();
+    const setups = await client.unlockSetups(password);
+    set({ setups, lock: "unlocked" });
+    await get().openSetup(setups[0]?.name ?? null);
   },
 
   async startFresh() {
     await client.resetConnections();
-    set({ lock: "none", source: defaultSource(), destination: defaultDestination() });
+    set({ lock: "none", setups: [] });
+    await get().openSetup(null);
   },
 
   setSource: (source) => set({ source, tablesError: undefined }),
@@ -110,13 +157,15 @@ export const useExporterStore = create<State>((set, get) => ({
 
   async loadTables() {
     const { source } = get();
+    const key = databaseKey(source);
     set({ tablesError: undefined });
     try {
-      const [tables, saved] = await Promise.all([client.listTables(source), client.loadUnticked(source)]);
+      const [tables, saved] = await Promise.all([client.listTables(source), ticksFor(get(), source)]);
       if (get().source !== source) return; // edited while loading
-      const savedLower = new Set(saved.map((s) => s.toLowerCase()));
+      const known = get().untickedFor === key ? [...get().unticked] : saved;
+      const savedLower = new Set(known.map((s) => s.toLowerCase()));
       const unticked = new Set(tables.map(keyOf).filter((k) => savedLower.has(k.toLowerCase())));
-      set({ tables, unticked, tablesFor: source });
+      set({ tables, unticked, untickedFor: key, tablesFor: source });
     } catch (e) {
       if (get().source === source) set({ tablesError: toAppError(e) });
     }
@@ -132,9 +181,9 @@ export const useExporterStore = create<State>((set, get) => ({
 
   async refresh() {
     const { source, destination, tables, tablesFor, unticked } = get();
-    // Without the list for this source the run would copy nothing and overwrite the saved selection.
+    // Without the list for this source the run would copy nothing.
     if (tablesFor !== source) return;
-    set({ run: { status: "running" }, needsPassword: false });
+    set({ run: { status: "running" } });
     let unlisten: (() => void) | undefined;
     try {
       unlisten = await client.onRefreshProgress((e) => set((s) => ({ run: applyEvent(s.run, e) })));
@@ -146,25 +195,49 @@ export const useExporterStore = create<State>((set, get) => ({
       set((s) => ({ run: { ...s.run, status: "done", summary } }));
     } catch (e) {
       set((s) => ({ run: { ...s.run, status: "failed", error: toAppError(e) } }));
-      return;
     } finally {
       unlisten?.();
     }
+  },
+
+  async openSetup(name) {
+    const saved = get().setups.find((s) => s.name === name);
+    set((s) => ({
+      setup: saved?.name ?? null,
+      opened: s.opened + 1,
+      source: saved?.source ?? defaultSource(),
+      destination: saved?.destination ?? defaultDestination(),
+      tables: [],
+      tablesFor: null,
+      tablesError: undefined,
+      unticked: new Set(saved?.unticked),
+      untickedFor: saved ? databaseKey(saved.source) : null,
+    }));
+    if (saved) await get().loadTables();
+  },
+
+  async saveSetup(name, password) {
+    const { source, destination, setups } = get();
+    const ticks = await ticksFor(get(), source);
+    const next = [{ name, source, destination, unticked: ticks }, ...setups.filter((s) => s.name !== name)];
+    // First, so a failure here means nothing was saved, as the error says.
+    await client.saveUnticked(source, ticks);
     try {
-      await client.saveUnticked(source, [...unticked]);
-      await client.saveConnections({ source, destination });
+      await client.saveSetups(next, password);
     } catch (e) {
-      const error = toAppError(e);
-      if (error.kind === "password_required") set({ needsPassword: true });
-      else set((s) => ({ run: { ...s.run, error } }));
+      if (toAppError(e).kind !== "password_required") throw e;
+      set({ pendingSave: name });
+      return;
     }
+    set({ setups: next, setup: name, pendingSave: null, lock: "unlocked" });
   },
 
-  async savePassword(password) {
-    const { source, destination } = get();
-    await client.saveConnections({ source, destination }, password);
-    set({ needsPassword: false, lock: "unlocked" });
+  async deleteSetup() {
+    const next = get().setups.filter((s) => s.name !== get().setup);
+    await client.saveSetups(next);
+    set({ setups: next });
+    await get().openSetup(null);
   },
 
-  clearNeedsPassword: () => set({ needsPassword: false }),
+  cancelPendingSave: () => set({ pendingSave: null }),
 }));

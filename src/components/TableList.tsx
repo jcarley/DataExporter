@@ -32,10 +32,10 @@ export default function TableList() {
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
-        <Button color="alternative" onClick={() => setAll(true)}>
+        <Button color="alternative" disabled={!loaded} onClick={() => setAll(true)}>
           Select all
         </Button>
-        <Button color="alternative" onClick={() => setAll(false)}>
+        <Button color="alternative" disabled={!loaded} onClick={() => setAll(false)}>
           Select none
         </Button>
       </div>

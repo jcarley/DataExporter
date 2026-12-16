@@ -44,6 +44,7 @@ describe("TableList", () => {
     render(<TableList />);
     expect(screen.queryByRole("checkbox")).toBeNull();
     expect(screen.getByText("Test the source connection to load its tables.")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Select none" })).toBeDisabled();
   });
 
   it("shows a table load failure", () => {

@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../../lib/exporterClient", () => ({
   checkSqlpackage: vi.fn(),
   connectionsExist: vi.fn(),
-  unlockConnections: vi.fn(),
+  unlockSetups: vi.fn(),
   resetConnections: vi.fn(),
   openSqlpackageDownload: vi.fn(),
 }));
@@ -38,12 +38,12 @@ describe("startup dialogs", () => {
 
   it("unlock wrong password shows error", async () => {
     useExporterStore.setState({ sqlpackage: "found", lock: "locked" });
-    m.unlockConnections.mockRejectedValue({ kind: "wrong_password" });
+    m.unlockSetups.mockRejectedValue({ kind: "wrong_password" });
     render(<UnlockDialog />);
     await userEvent.type(screen.getByLabelText("Password"), "nope");
     await userEvent.click(screen.getByRole("button", { name: "Unlock" }));
     expect(await screen.findByText("That password didn't work. Try again.")).toBeVisible();
-    expect(screen.getByText("Unlock saved connections")).toBeVisible();
+    expect(screen.getByText("Unlock saved setups")).toBeVisible();
   });
 
   it("start fresh confirms then resets", async () => {
@@ -51,12 +51,12 @@ describe("startup dialogs", () => {
     m.resetConnections.mockResolvedValue();
     render(<UnlockDialog />);
     await userEvent.click(screen.getByRole("button", { name: "Start fresh" }));
-    expect(screen.getByText("Delete your saved connections? Your table selections are kept.")).toBeVisible();
+    expect(screen.getByText("Delete all your saved setups? The last table selection for each database is kept.")).toBeVisible();
     expect(m.resetConnections).not.toHaveBeenCalled();
-    await userEvent.click(screen.getByRole("button", { name: "Delete connections" }));
+    await userEvent.click(screen.getByRole("button", { name: "Delete setups" }));
     await waitFor(() => expect(useExporterStore.getState().lock).toBe("none"));
     expect(m.resetConnections).toHaveBeenCalledTimes(1);
-    expect(screen.queryByText("Unlock saved connections")).toBeNull();
+    expect(screen.queryByText("Unlock saved setups")).toBeNull();
   });
 
   it("rejected startup shows the error and Try again recovers", async () => {

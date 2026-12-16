@@ -1,7 +1,7 @@
 //! Tauri commands: thin wrappers over the backend modules. Args are camelCase on the JS side.
 
 use crate::error::AppError;
-use crate::model::{Connection, Connections, TableInfo};
+use crate::model::{Connection, Setup, TableInfo};
 use crate::refresh::{self, RunSummary};
 use crate::runlog::{self, LogEntry, RunLog};
 use crate::{db, guard, settings, sqlpackage};
@@ -72,24 +72,24 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, AppError> + S
 }
 
 #[tauri::command]
-pub async fn unlock_connections(app: AppHandle, session: State<'_, Session>, password: String) -> Result<Connections, AppError> {
+pub async fn unlock_setups(app: AppHandle, session: State<'_, Session>, password: String) -> Result<Vec<Setup>, AppError> {
     let dir = settings_dir(&app)?;
     let pw = password.clone();
-    let c = blocking(move || settings::load_connections(&dir, &pw)).await?;
+    let c = blocking(move || settings::load_setups(&dir, &pw)).await?;
     *lock(&session) = Some(SecretString::from(password));
     Ok(c)
 }
 
 #[tauri::command]
-pub async fn save_connections(
+pub async fn save_setups(
     app: AppHandle,
     session: State<'_, Session>,
-    connections: Connections,
+    setups: Vec<Setup>,
     password: Option<String>,
 ) -> Result<(), AppError> {
     let pw = resolve_password(password, &session.password)?;
     let dir = settings_dir(&app)?;
-    blocking(move || settings::save_connections(&dir, &connections, pw.expose_secret())).await
+    blocking(move || settings::save_setups(&dir, &setups, pw.expose_secret())).await
 }
 
 #[tauri::command]

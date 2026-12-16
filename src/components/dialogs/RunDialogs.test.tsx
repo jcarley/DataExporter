@@ -9,7 +9,8 @@ vi.mock("../../lib/exporterClient", () => ({
   startRefresh: vi.fn(),
   onRefreshProgress: vi.fn(),
   saveUnticked: vi.fn(),
-  saveConnections: vi.fn(),
+  saveSetups: vi.fn(),
+  loadUnticked: vi.fn(),
   openSqlpackageDownload: vi.fn(),
 }));
 
@@ -26,6 +27,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   m.checkSqlpackage.mockResolvedValue("/usr/bin/sqlpackage");
   m.connectionsExist.mockResolvedValue(false);
+  m.loadUnticked.mockResolvedValue([]);
   const source = conn("test-srv", "SeedDb");
   useExporterStore.setState({
     sqlpackage: "found",
@@ -34,7 +36,7 @@ beforeEach(() => {
     tablesFor: source,
     destination: conn("localhost", "SeedLocal"),
     run: { status: "idle" },
-    needsPassword: false,
+    pendingSave: null,
   });
 });
 
@@ -58,8 +60,6 @@ describe("refresh run dialogs", () => {
     m.checkDestination.mockResolvedValue();
     m.onRefreshProgress.mockResolvedValue(() => {});
     m.startRefresh.mockResolvedValue({ skipped: [], tablesCopied: 1, rowsCopied: 1, tablesSkipped: [], tablesRowByRow: [] });
-    m.saveUnticked.mockResolvedValue();
-    m.saveConnections.mockResolvedValue();
     useExporterStore.setState({
       tables: [{ schema: "dbo", name: "A", rowCount: 1 }, { schema: "dbo", name: "B", rowCount: 1 }],
       unticked: new Set(["dbo.B"]),
@@ -97,8 +97,8 @@ describe("refresh run dialogs", () => {
   });
 
   it("set password requires matching fields", async () => {
-    useExporterStore.setState({ needsPassword: true });
-    m.saveConnections.mockResolvedValue();
+    useExporterStore.setState({ pendingSave: "S" });
+    m.saveSetups.mockResolvedValue();
     render(<SetPasswordDialog />);
     const save = screen.getByRole("button", { name: "Save" });
     expect(save).toBeDisabled();
@@ -108,19 +108,31 @@ describe("refresh run dialogs", () => {
     await userEvent.type(screen.getByLabelText("Confirm password"), "{Backspace}c");
     expect(save).toBeEnabled();
     await userEvent.click(save);
-    await waitFor(() => expect(useExporterStore.getState().needsPassword).toBe(false));
-    expect(m.saveConnections).toHaveBeenCalledWith(expect.anything(), "abc");
+    await waitFor(() => expect(useExporterStore.getState().pendingSave).toBeNull());
+    expect(m.saveSetups).toHaveBeenCalledWith([expect.objectContaining({ name: "S" })], "abc");
   });
 
-  it("set password shows a save error and Skip closes", async () => {
-    useExporterStore.setState({ needsPassword: true });
-    m.saveConnections.mockRejectedValue({ kind: "internal", message: "disk full" });
+  it("set password saves once however often Save is pressed", async () => {
+    useExporterStore.setState({ pendingSave: "S" });
+    let finish = () => {};
+    m.saveSetups.mockReturnValue(new Promise<void>((r) => (finish = r)));
+    render(<SetPasswordDialog />);
+    await userEvent.type(screen.getByLabelText("Password"), "a");
+    await userEvent.type(screen.getByLabelText("Confirm password"), "a{Enter}{Enter}");
+    expect(m.saveSetups).toHaveBeenCalledTimes(1);
+    finish();
+    await waitFor(() => expect(useExporterStore.getState().pendingSave).toBeNull());
+  });
+
+  it("set password shows a save error and Cancel closes", async () => {
+    useExporterStore.setState({ pendingSave: "S" });
+    m.saveSetups.mockRejectedValue({ kind: "internal", message: "disk full" });
     render(<SetPasswordDialog />);
     await userEvent.type(screen.getByLabelText("Password"), "a");
     await userEvent.type(screen.getByLabelText("Confirm password"), "a");
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     expect(await screen.findByText("disk full")).toBeVisible();
-    await userEvent.click(screen.getByRole("button", { name: "Skip" }));
-    expect(useExporterStore.getState().needsPassword).toBe(false);
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(useExporterStore.getState().pendingSave).toBeNull();
   });
 });

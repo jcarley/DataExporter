@@ -29,17 +29,17 @@ export default function UnlockDialog() {
 
   return (
     <Modal show={open} dismissible={false} onClose={() => {}}>
-      <ModalHeader theme={{ close: { base: "hidden" } }}>Unlock saved connections</ModalHeader>
+      <ModalHeader theme={{ close: { base: "hidden" } }}>Unlock saved setups</ModalHeader>
       <ModalBody>
         {confirming ? (
           <div className="space-y-4 text-sm text-ink">
-            <p>Delete your saved connections? Your table selections are kept.</p>
+            <p>Delete all your saved setups? The last table selection for each database is kept.</p>
             <div className="flex justify-end gap-2">
               <Button color="alternative" onClick={() => setConfirming(false)}>
                 Cancel
               </Button>
               <Button color="failure" onClick={() => void run(startFresh)}>
-                Delete connections
+                Delete setups
               </Button>
             </div>
           </div>

@@ -63,7 +63,7 @@ export function errorText(reason: unknown): string {
     case "wrong_password":
       return "That password didn't work. Try again.";
     case "password_required":
-      return "Enter a password to save your connections.";
+      return "Enter a password to save your setups.";
     case "destination_not_local":
       return "The destination must be a SQL Server on this computer.";
     case "destination_is_source":

@@ -5,12 +5,13 @@ import { errorText } from "../../lib/ipc";
 import { useExporterStore } from "../../stores/exporterStore";
 
 export default function SetPasswordDialog() {
-  const open = useExporterStore((s) => s.needsPassword);
-  const savePassword = useExporterStore((s) => s.savePassword);
-  const clearNeedsPassword = useExporterStore((s) => s.clearNeedsPassword);
+  const name = useExporterStore((s) => s.pendingSave);
+  const saveSetup = useExporterStore((s) => s.saveSetup);
+  const cancel = useExporterStore((s) => s.cancelPendingSave);
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
 
   const reset = () => {
     setPassword("");
@@ -19,23 +20,27 @@ export default function SetPasswordDialog() {
   };
   const submit = async (e: FormEvent) => {
     e.preventDefault();
+    if (name === null || saving) return;
     setError(null);
+    setSaving(true);
     try {
-      await savePassword(password);
+      await saveSetup(name, password);
       reset();
     } catch (err) {
       setError(errorText(err));
+    } finally {
+      setSaving(false);
     }
   };
 
   return (
-    <Modal show={open} dismissible={false} onClose={() => {}}>
-      <ModalHeader theme={{ close: { base: "hidden" } }}>Protect your saved connections</ModalHeader>
+    <Modal show={name !== null} dismissible={false} onClose={() => {}}>
+      <ModalHeader theme={{ close: { base: "hidden" } }}>Protect your saved setups</ModalHeader>
       <ModalBody>
         <form onSubmit={(e) => void submit(e)} className="space-y-4">
           <p className="text-sm text-ink">
-            Choose a password to encrypt your connection details. There&apos;s no way to recover it. If you forget it,
-            you&apos;ll need to enter your connections again (your table selections are kept).
+            Choose one password to encrypt all your setups. There&apos;s no way to recover it. If you forget it,
+            you&apos;ll need to enter your setups again (the last table selection for each database is kept).
           </p>
           <div className="space-y-2">
             <Label htmlFor="new-password">Password</Label>
@@ -56,12 +61,12 @@ export default function SetPasswordDialog() {
               color="alternative"
               onClick={() => {
                 reset();
-                clearNeedsPassword();
+                cancel();
               }}
             >
-              Skip
+              Cancel
             </Button>
-            <Button type="submit" disabled={!password || password !== confirm}>
+            <Button type="submit" disabled={saving || !password || password !== confirm}>
               Save
             </Button>
           </div>

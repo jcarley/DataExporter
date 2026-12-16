@@ -8,7 +8,8 @@ Tick each item. Part 1 runs on the Mac with Docker; part 2 on the Windows laptop
 - [ ] Source: server `localhost,14331`, database `SeedDb`. Destination: `localhost,14332`, database `SeedLocal`. SQL auth on both, user `sa`, the password from `docker/README.md`, "Trust server certificate" ticked.
 - [ ] Untick `dbo.AuditLog`.
 - [ ] Refresh, typing `SeedLocal` to confirm. It finishes, and the summary lists `View [dbo].[RemoteCustomers]`, `View [dbo].[RemoteCustomerCount]` and `Procedure [dbo].[RemoteCustomerProc]` as skipped.
-- [ ] Set a password when asked. Restart the app, unlock: connection fields and the AuditLog untick are restored.
+- [ ] Before refreshing, **Save** the setup, naming it and setting a password when asked. Make the refresh fail (stop the destination container), restart the app, unlock: the setup opens with its connections and the AuditLog untick.
+- [ ] **Save as** a second name with AuditLog ticked. Switching between the two changes the tick; switching with unsaved changes asks first.
 - [ ] Restart, choose Start fresh (confirm), re-enter the source: the AuditLog untick is still restored.
 - [ ] Restart, unlock, and select Refresh straight away without testing either connection: the table list has loaded, the run copies data (not "0 tables"), and the AuditLog untick is still restored afterwards.
 
@@ -27,8 +28,9 @@ Tick each item. Part 1 runs on the Mac with Docker; part 2 on the Windows laptop
 - [ ] Disconnect the VPN or network during Copy data: the run fails with a connection error within about five minutes instead of staying on "In progress".
 - [ ] **Show log file** opens Explorer on the log (`%USERPROFILE%\.dataexporter\logs\refresh-*.log`), and the log has no password in it.
 - [ ] **Logs** in the menu lists that run with the right date, time and outcome; **Copy** puts the log on the clipboard; **Open logs folder** opens Explorer in `%USERPROFILE%\.dataexporter\logs`.
+- [ ] Open the new version over saved connections from the previous one: after unlocking, they appear as a setup named after the source database.
 - [ ] Guard: set the destination to the test server. The refresh is refused.
-- [ ] Restart, unlock with the password; Start fresh; table selections are kept.
+- [ ] Restart, unlock with the password; Start fresh; the last table selection for the source is kept.
 
 ## Things to watch on Windows
 

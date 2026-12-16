@@ -20,9 +20,12 @@ pub struct Connection {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Connections {
+pub struct Setup {
+    pub name: String,
     pub source: Connection,
     pub destination: Connection,
+    /// `schema.table` of each table whose data is not copied.
+    pub unticked: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -17,8 +17,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::check_sqlpackage,
             commands::connections_exist,
-            commands::unlock_connections,
-            commands::save_connections,
+            commands::unlock_setups,
+            commands::save_setups,
             commands::reset_connections,
             commands::load_unticked,
             commands::save_unticked,

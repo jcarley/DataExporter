@@ -55,6 +55,8 @@ The user chose the hybrid.
 
 ### Saved settings: two files (user decision, details my call)
 
+> Replaced by `2026-12-16-named-setups-design.md`.
+
 Both live in `%USERPROFILE%\.dataexporter\` (user decision) and are written only after a successful refresh. They're split so a forgotten password costs only the connection details, never the table selection (user decision).
 
 **`connections.enc`: encrypted connection details**

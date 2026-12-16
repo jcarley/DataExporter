@@ -82,12 +82,6 @@ describe("RunPanel", () => {
     error.mockRestore();
   });
 
-  it("done with a save error shows the settings warning", () => {
-    set({ status: "done", summary: { skipped: [], tablesCopied: 1, rowsCopied: 1, tablesSkipped: [], tablesRowByRow: [] }, error: { kind: "internal", message: "disk full" } });
-    render(<RunPanel />);
-    expect(screen.getByText("Your settings couldn't be saved: disk full")).toBeVisible();
-  });
-
   it("failure shows step and output", () => {
     set({
       status: "failed",
