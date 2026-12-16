@@ -2,14 +2,16 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import LogsPage, { logDate } from "./LogsPage";
-import { copyText, listLogs, openLogsFolder, readLog } from "../lib/exporterClient";
+import { copyText, deleteLog, listLogs, openLogsFolder, readLog } from "../lib/exporterClient";
 import type { LogEntry } from "../lib/exporterClient";
+import { useExporterStore } from "../stores/exporterStore";
 
 vi.mock("../lib/exporterClient", () => ({
   listLogs: vi.fn(),
   readLog: vi.fn(),
   openLogsFolder: vi.fn(),
   copyText: vi.fn(),
+  deleteLog: vi.fn(),
 }));
 
 const entries: LogEntry[] = [
@@ -23,7 +25,16 @@ beforeEach(() => {
   vi.mocked(readLog).mockReset().mockImplementation(async (name) => `contents of ${name}`);
   vi.mocked(openLogsFolder).mockReset().mockResolvedValue(undefined);
   vi.mocked(copyText).mockReset().mockResolvedValue(undefined);
+  vi.mocked(deleteLog).mockReset().mockResolvedValue(undefined);
+  useExporterStore.setState({ run: { status: "idle" } });
 });
+
+const box = (i: number) => screen.getByRole("checkbox", { name: `Select ${logDate(entries[i].name)}` });
+const button = (name: string) => screen.getByRole("button", { name });
+const confirmDelete = async (label: string) => {
+  await userEvent.click(button(label));
+  await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: label }));
+};
 
 const runList = () => screen.findByRole("list", { name: "Refresh runs" });
 
@@ -54,6 +65,57 @@ describe("LogsPage", () => {
     expect(rows[1]).toHaveAttribute("aria-current", "true");
     expect(rows[1]).toHaveClass("bg-primary-soft");
     expect(rows[0]).not.toHaveAttribute("aria-current");
+  });
+
+  it("deletes the ticked logs after asking, and opens the newest one left", async () => {
+    render(<LogsPage />);
+    await runList();
+    expect(button("Delete")).toBeDisabled();
+    await userEvent.click(box(0));
+    await userEvent.click(box(2));
+    expect(screen.getByText(`contents of ${entries[0].name}`)).toBeVisible();
+
+    await userEvent.click(button("Delete 2 logs"));
+    await userEvent.click(button("Cancel"));
+    expect(deleteLog).not.toHaveBeenCalled();
+
+    await confirmDelete("Delete 2 logs");
+    expect(await screen.findByText(`contents of ${entries[1].name}`)).toBeVisible();
+    expect(vi.mocked(deleteLog).mock.calls).toEqual([[entries[0].name], [entries[2].name]]);
+    expect(within(await runList()).getAllByRole("listitem")).toHaveLength(1);
+    expect(button("Delete")).toBeDisabled();
+  });
+
+  it("select all clears the list", async () => {
+    render(<LogsPage />);
+    await runList();
+    await userEvent.click(screen.getByRole("checkbox", { name: "Select all" }));
+    await confirmDelete("Delete 3 logs");
+    expect(await screen.findByText("No refresh runs logged yet.")).toBeVisible();
+  });
+
+  it("keeps a log that couldn't be deleted, still ticked, and says why", async () => {
+    vi.mocked(deleteLog).mockImplementation(async (name) => {
+      if (name === entries[0].name) throw { kind: "internal", message: "in use" };
+    });
+    render(<LogsPage />);
+    await runList();
+    await userEvent.click(box(0));
+    await userEvent.click(box(1));
+    await confirmDelete("Delete 2 logs");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't delete 1 log: in use");
+    expect(within(await runList()).getAllByRole("listitem")).toHaveLength(2);
+    expect(box(0)).toBeChecked();
+  });
+
+  it("can't tick the log of a running refresh", async () => {
+    useExporterStore.setState({ run: { status: "running", log: `C:\\Users\\me\\logs\\${entries[0].name}` } });
+    render(<LogsPage />);
+    await runList();
+    expect(box(0)).toBeDisabled();
+    await userEvent.click(screen.getByRole("checkbox", { name: "Select all" }));
+    expect(box(0)).not.toBeChecked();
+    expect(button("Delete 2 logs")).toBeEnabled();
   });
 
   it("opens the logs folder, and says so when it can't", async () => {

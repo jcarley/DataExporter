@@ -37,9 +37,13 @@ The frontend opener can only reveal a single file without a broader permission s
 - A missing logs folder means an empty list, not an error.
 - All IPC and clipboard calls go in `src/lib/`, following CLAUDE.md, and the Clean slate tokens are used.
 
+## Deleting logs (added 2026-12-16)
+
+Tick logs, or Select all, then Delete, which asks once. Files are removed for good, not sent to the Recycle Bin. The log of a running refresh can't be ticked. A log that can't be deleted stays listed and ticked, with the reason.
+
 ## Non-goals
 
-Search, filtering, deleting logs, and live-updating a log while a run is in progress (re-opening the page shows the latest content).
+Search, filtering, and live-updating a log while a run is in progress (re-opening the page shows the latest content).
 
 ## Left to the builder
 

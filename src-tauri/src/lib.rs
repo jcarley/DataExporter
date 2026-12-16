@@ -28,6 +28,7 @@ pub fn run() {
             commands::start_refresh,
             commands::list_logs,
             commands::read_log,
+            commands::delete_log,
             commands::open_logs_folder,
         ])
         .run(tauri::generate_context!())

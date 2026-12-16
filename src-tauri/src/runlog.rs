@@ -134,11 +134,20 @@ pub fn list(dir: &Path) -> std::io::Result<Vec<LogEntry>> {
     Ok(logs)
 }
 
-pub fn read(dir: &Path, name: &str) -> Result<String, AppError> {
-    if !is_log_name(name) {
-        return Err(AppError::Internal { message: "Not a log file.".into() });
+fn log_path(dir: &Path, name: &str) -> Result<PathBuf, AppError> {
+    if is_log_name(name) { Ok(dir.join(name)) } else { Err(AppError::Internal { message: "Not a log file.".into() }) }
+}
+
+/// Permanently. A log that is already gone counts as deleted.
+pub fn delete(dir: &Path, name: &str) -> Result<(), AppError> {
+    match std::fs::remove_file(log_path(dir, name)?) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(AppError::Internal { message: e.to_string() }),
+        _ => Ok(()),
     }
-    std::fs::read(dir.join(name))
+}
+
+pub fn read(dir: &Path, name: &str) -> Result<String, AppError> {
+    std::fs::read(log_path(dir, name)?)
         .map(|b| String::from_utf8_lossy(&b).into_owned())
         .map_err(|e| AppError::Internal { message: format!("read log: {e}") })
 }
@@ -268,6 +277,24 @@ mod tests {
     #[test]
     fn outcome_unfinished_without_result_line() {
         assert_eq!(outcome("09:00 started\n09:01 Step data\n"), Outcome::Unfinished);
+    }
+
+    #[test]
+    fn delete_removes_only_the_named_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let logs = dir.path().join("logs");
+        std::fs::create_dir(&logs).unwrap();
+        write(&logs, "refresh-2026-12-01-090000.log", "a");
+        write(&logs, "refresh-2026-12-02-090000.log", "b");
+        write(&logs, "notes.txt", "c");
+        write(dir.path(), "connections.enc", "x");
+        delete(&logs, "refresh-2026-12-01-090000.log").unwrap();
+        delete(&logs, "refresh-2026-12-01-090000.log").unwrap(); // already gone
+        for bad in ["../connections.enc", "notes.txt", "", "refresh-../../connections.enc.log"] {
+            assert!(delete(&logs, bad).is_err(), "{bad}");
+        }
+        assert_eq!(list(&logs).unwrap().len(), 1);
+        assert!(logs.join("notes.txt").exists() && dir.path().join("connections.enc").exists());
     }
 
     #[test]

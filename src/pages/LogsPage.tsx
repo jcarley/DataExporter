@@ -1,10 +1,11 @@
-import { Button } from "flowbite-react";
+import { Button, Checkbox, Label, Modal, ModalBody, ModalHeader } from "flowbite-react";
 import { CircleAlert, CircleCheck, CircleDashed } from "lucide-react";
 import { useEffect, useState } from "react";
 import PageHeader from "../components/PageHeader";
-import { copyText, listLogs, openLogsFolder, readLog } from "../lib/exporterClient";
+import { copyText, deleteLog, listLogs, openLogsFolder, readLog } from "../lib/exporterClient";
 import type { LogEntry, LogOutcome } from "../lib/exporterClient";
 import { errorText } from "../lib/ipc";
+import { useExporterStore } from "../stores/exporterStore";
 
 const OUTCOME: Record<LogOutcome, { label: string; Icon: typeof CircleCheck; tone: string }> = {
   succeeded: { label: "Succeeded", Icon: CircleCheck, tone: "text-success" },
@@ -38,6 +39,14 @@ export default function LogsPage() {
   const [readError, setReadError] = useState<string | null>(null);
   const [folderFailed, setFolderFailed] = useState(false);
   const [copy, setCopy] = useState<"idle" | "copied" | "failed">("idle");
+  const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
+  const [confirming, setConfirming] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  // The running refresh is still writing its log.
+  const writing = useExporterStore((s) => (s.run.status === "running" ? s.run.log?.split(/[\\/]/).pop() : undefined));
+  const deletable = logs?.filter((l) => l.name !== writing) ?? [];
+  const count = (n: number) => (n === 1 ? "1 log" : `${n} logs`);
 
   useEffect(() => {
     listLogs()
@@ -61,6 +70,26 @@ export default function LogsPage() {
       current = false;
     };
   }, [selected]);
+
+  const tick = (name: string) => {
+    const next = new Set(ticked);
+    if (!next.delete(name)) next.add(name);
+    setTicked(next);
+  };
+
+  const deleteTicked = async () => {
+    setConfirming(false);
+    setDeleting(true);
+    setDeleteError(null);
+    const failed = new Map<string, string>();
+    for (const name of ticked) await deleteLog(name).catch((e) => failed.set(name, errorText(e)));
+    const left = logs?.filter((l) => !ticked.has(l.name) || failed.has(l.name)) ?? [];
+    setLogs(left);
+    setTicked(new Set(failed.keys()));
+    if (!left.some((l) => l.name === selected)) setSelected(left[0]?.name ?? null);
+    if (failed.size > 0) setDeleteError(`Couldn't delete ${count(failed.size)}: ${[...failed.values()][0]}`);
+    setDeleting(false);
+  };
 
   const openFolder = async () => {
     setFolderFailed(false);
@@ -99,31 +128,57 @@ export default function LogsPage() {
           {listError}
         </p>
       )}
+      {deleteError && (
+        <p role="alert" className="mt-4 flex items-center gap-1.5 text-danger">
+          <CircleAlert aria-hidden="true" className="size-4 shrink-0" />
+          {deleteError}
+        </p>
+      )}
       {logs?.length === 0 && <p className="mt-4 text-muted">No refresh runs logged yet.</p>}
       {logs && logs.length > 0 && (
         <div className="mt-4 grid grid-cols-[300px_minmax(0,1fr)] gap-4">
-          <ul aria-label="Refresh runs" className="self-start overflow-hidden rounded-xl border border-border bg-paper">
-            {logs.map((l) => {
-              const { label, Icon, tone } = OUTCOME[l.outcome];
-              const current = l.name === selected;
-              return (
-                <li key={l.name} className="border-b border-border last:border-b-0">
-                  <button
-                    type="button"
-                    aria-current={current ? "true" : undefined}
-                    onClick={() => setSelected(l.name)}
-                    className={`flex w-full items-center gap-2 px-3 py-2.5 text-left text-sm focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary ${current ? "bg-primary-soft text-primary-strong" : "text-ink hover:bg-fog"}`}
-                  >
-                    <span className="flex-1">{logDate(l.name)}</span>
-                    <span className="flex items-center gap-1 text-muted">
-                      <Icon aria-hidden="true" className={`size-4 shrink-0 ${tone}`} />
-                      {label}
-                    </span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+          <div className="self-start overflow-hidden rounded-xl border border-border bg-paper">
+            <div className="flex items-center gap-2 border-b border-border px-3 py-2">
+              <Checkbox
+                id="all-logs"
+                disabled={deleting || deletable.length === 0}
+                checked={deletable.length > 0 && ticked.size === deletable.length}
+                onChange={(e) => setTicked(new Set(e.target.checked ? deletable.map((l) => l.name) : []))}
+              />
+              <Label htmlFor="all-logs" className="flex-1">Select all</Label>
+              <Button color="alternative" size="xs" disabled={deleting || ticked.size === 0} onClick={() => setConfirming(true)}>
+                {ticked.size === 0 ? "Delete" : `Delete ${count(ticked.size)}`}
+              </Button>
+            </div>
+            <ul aria-label="Refresh runs">
+              {logs.map((l) => {
+                const { label, Icon, tone } = OUTCOME[l.outcome];
+                const current = l.name === selected;
+                return (
+                  <li key={l.name} className={`flex items-center border-b border-border pl-3 last:border-b-0 ${current ? "bg-primary-soft" : ""}`}>
+                    <Checkbox
+                      aria-label={`Select ${logDate(l.name)}`}
+                      disabled={deleting || l.name === writing}
+                      checked={ticked.has(l.name)}
+                      onChange={() => tick(l.name)}
+                    />
+                    <button
+                      type="button"
+                      aria-current={current ? "true" : undefined}
+                      onClick={() => setSelected(l.name)}
+                      className={`flex w-full items-center gap-2 px-3 py-2.5 text-left text-sm focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary ${current ? "bg-primary-soft text-primary-strong" : "text-ink hover:bg-fog"}`}
+                    >
+                      <span className="flex-1">{logDate(l.name)}</span>
+                      <span className="flex items-center gap-1 text-muted">
+                        <Icon aria-hidden="true" className={`size-4 shrink-0 ${tone}`} />
+                        {label}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
           <section aria-label="Log" className="flex min-w-0 flex-col rounded-xl border border-border bg-paper">
             <div className="flex items-center gap-3 border-b border-border px-4 py-2.5">
               <span className="flex-1 truncate font-mono text-sm text-ink">{selected}</span>
@@ -144,6 +199,22 @@ export default function LogsPage() {
           </section>
         </div>
       )}
+      <Modal show={confirming} onClose={() => setConfirming(false)}>
+        <ModalHeader>{`Delete ${count(ticked.size)}?`}</ModalHeader>
+        <ModalBody>
+          <div className="space-y-4 text-sm text-ink">
+            <p>This can't be undone.</p>
+            <div className="flex justify-end gap-2">
+              <Button color="alternative" onClick={() => setConfirming(false)}>
+                Cancel
+              </Button>
+              <Button color="failure" onClick={() => void deleteTicked()}>
+                {`Delete ${count(ticked.size)}`}
+              </Button>
+            </div>
+          </div>
+        </ModalBody>
+      </Modal>
     </>
   );
 }

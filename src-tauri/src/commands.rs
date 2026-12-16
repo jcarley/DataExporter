@@ -134,6 +134,11 @@ pub fn read_log(app: AppHandle, name: String) -> Result<String, AppError> {
     runlog::read(&log_dir(&app)?, &name)
 }
 
+#[tauri::command]
+pub fn delete_log(app: AppHandle, name: String) -> Result<(), AppError> {
+    runlog::delete(&log_dir(&app)?, &name)
+}
+
 /// Opened from Rust so the frontend's opener permission stays limited to revealing one file.
 #[tauri::command]
 pub fn open_logs_folder(app: AppHandle) -> Result<(), AppError> {

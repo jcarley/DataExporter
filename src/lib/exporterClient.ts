@@ -103,5 +103,6 @@ export interface LogEntry {
 
 export const listLogs = () => call<LogEntry[]>("list_logs");
 export const readLog = (name: string) => call<string>("read_log", { name });
+export const deleteLog = (name: string) => call<void>("delete_log", { name });
 export const openLogsFolder = () => call<void>("open_logs_folder");
 export const copyText = (text: string) => navigator.clipboard.writeText(text);

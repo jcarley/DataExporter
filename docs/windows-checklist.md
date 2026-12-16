@@ -30,6 +30,7 @@ Tick each item. Part 1 runs on the Mac with Docker; part 2 on the Windows laptop
 - [ ] The summary lists every copied table with its rows, size and time, slowest first. Compare a big table's size with "Data space" in SSMS (table Properties, Storage).
 - [ ] Disconnect the VPN or network during Copy data: the run fails with a connection error within about five minutes instead of staying on "In progress".
 - [ ] **Show log file** opens Explorer on the log (`%USERPROFILE%\.dataexporter\logs\refresh-*.log`), and the log has no password in it.
+- [ ] In **Logs**, tick a log and delete it: after one question its row and its file are gone, and the newest log left opens.
 - [ ] **Logs** in the menu lists that run with the right date, time and outcome; **Copy** puts the log on the clipboard; **Open logs folder** opens Explorer in `%USERPROFILE%\.dataexporter\logs`.
 - [ ] Open the new version over saved connections from the previous one: after unlocking, they appear as a setup named after the source database.
 - [ ] Guard: set the destination to the test server. The refresh is refused.
