@@ -13,8 +13,8 @@ setup: ## Install npm deps, LLVM, cargo-xwin and the Windows Rust target
 	command -v cargo-xwin >/dev/null || cargo install --locked cargo-xwin
 	rustup target add $(WIN_TARGET)
 
-dev: ## Run the desktop app in dev mode
-	npm run tauri dev
+dev: ## Run the desktop app in dev mode (uses the repo-local sqlpackage if present)
+	PATH="$(CURDIR)/.superpowers/tools:$$PATH" DOTNET_ROLL_FORWARD=Major npm run tauri dev
 
 build: ## Build the Mac app
 	npm run tauri build
