@@ -19,7 +19,7 @@ dev: ## Run the desktop app in dev mode (uses the repo-local sqlpackage if prese
 build: ## Build the Mac app
 	npm run tauri build
 
-windows: ## Cross-compile dist-windows/DataExporter.exe from the Mac
+windows: clean-windows ## Cross-compile dist-windows/DataExporter.exe from the Mac
 	@echo "The first run downloads the Windows SDK and CRT through cargo-xwin, which accepts Microsoft's licence for them."
 	PATH="$(LLVM_BIN):$(HOME)/.cargo/bin:$$PATH" npm run tauri build -- --runner cargo-xwin --target $(WIN_TARGET) --no-bundle
 	mkdir -p dist-windows
