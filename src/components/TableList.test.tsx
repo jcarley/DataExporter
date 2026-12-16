@@ -26,6 +26,32 @@ describe("TableList", () => {
     expect(screen.getByText("12,345")).toBeVisible();
   });
 
+  it("sorts by name and by rows, in both directions", async () => {
+    useExporterStore.setState((s) => ({ tables: [...s.tables, { schema: "dbo", name: "Empty", rowCount: 0 }] }));
+    render(<TableList />);
+    const names = () => screen.getAllByRole("checkbox").map((c) => c.getAttribute("aria-label"));
+    const header = (name: string) => screen.getByRole("columnheader", { name });
+    const click = (name: string) => userEvent.click(screen.getByRole("button", { name }));
+
+    expect(names()).toEqual(["audit.Log", "dbo.Empty", "dbo.Orders", "dbo.Users"]);
+    expect(header("Table")).toHaveAttribute("aria-sort", "ascending");
+
+    await click("Rows");
+    expect(names()).toEqual(["dbo.Orders", "dbo.Users", "audit.Log", "dbo.Empty"]);
+    expect(header("Rows")).toHaveAttribute("aria-sort", "descending");
+    expect(header("Table")).not.toHaveAttribute("aria-sort");
+
+    await click("Rows");
+    expect(names()).toEqual(["audit.Log", "dbo.Empty", "dbo.Users", "dbo.Orders"]);
+    expect(header("Rows")).toHaveAttribute("aria-sort", "ascending");
+
+    await click("Table");
+    expect(names()).toEqual(["audit.Log", "dbo.Empty", "dbo.Orders", "dbo.Users"]);
+    await click("Table");
+    expect(names()).toEqual(["dbo.Users", "dbo.Orders", "dbo.Empty", "audit.Log"]);
+    expect(header("Table")).toHaveAttribute("aria-sort", "descending");
+  });
+
   it("says the ticks only control data", () => {
     render(<TableList />);
     expect(screen.getByRole("columnheader", { name: "Copy data" })).toBeVisible();

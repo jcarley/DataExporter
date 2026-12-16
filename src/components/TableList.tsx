@@ -1,8 +1,37 @@
 import { Button, Checkbox, TextInput } from "flowbite-react";
-import { CircleAlert, Search } from "lucide-react";
+import { ArrowDown, ArrowUp, CircleAlert, Search } from "lucide-react";
 import { useState } from "react";
 import { errorText } from "../lib/ipc";
 import { useExporterStore } from "../stores/exporterStore";
+
+type Sort = { by: "name" | "rows"; descending: boolean };
+
+function SortHeader({ by, label, sort, onSort, className = "" }: {
+  by: Sort["by"];
+  label: string;
+  sort: Sort;
+  onSort: (sort: Sort) => void;
+  className?: string;
+}) {
+  const active = sort.by === by;
+  const Arrow = sort.descending ? ArrowDown : ArrowUp;
+  return (
+    <th
+      scope="col"
+      aria-sort={active ? (sort.descending ? "descending" : "ascending") : undefined}
+      className={`px-3 py-2 font-medium ${className}`}
+    >
+      <button
+        type="button"
+        className="inline-flex cursor-pointer items-center gap-1 rounded-lg hover:text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+        onClick={() => onSort({ by, descending: active ? !sort.descending : by === "rows" })}
+      >
+        {label}
+        <Arrow aria-hidden="true" className={`size-3.5 ${active ? "" : "invisible"}`} />
+      </button>
+    </th>
+  );
+}
 
 export default function TableList() {
   const loaded = useExporterStore((s) => s.tablesFor === s.source);
@@ -12,12 +41,19 @@ export default function TableList() {
   const toggle = useExporterStore((s) => s.toggle);
   const setAll = useExporterStore((s) => s.setAll);
   const [query, setQuery] = useState("");
+  const [sort, setSort] = useState<Sort>({ by: "name", descending: false });
 
   const tables = loaded ? all : [];
   const q = query.trim().toLowerCase();
   const rows = tables
     .map((t) => ({ ...t, key: `${t.schema}.${t.name}` }))
-    .filter((t) => t.key.toLowerCase().includes(q));
+    .filter((t) => t.key.toLowerCase().includes(q))
+    .sort((a, b) => {
+      const byName = a.key.localeCompare(b.key);
+      if (sort.by === "name") return sort.descending ? -byName : byName;
+      // Tables with equal row counts stay A to Z in both directions.
+      return (sort.descending ? b.rowCount - a.rowCount : a.rowCount - b.rowCount) || byName;
+    });
   const selected = tables.length - unticked.size;
 
   return (
@@ -55,8 +91,8 @@ export default function TableList() {
         <thead>
           <tr className="border-b border-border text-left text-xs font-medium text-muted">
             <th scope="col" className="w-24 px-3 py-2 font-medium">Copy data</th>
-            <th scope="col" className="px-3 py-2 font-medium">Table</th>
-            <th scope="col" className="px-3 py-2 text-right font-medium">Rows</th>
+            <SortHeader by="name" label="Table" sort={sort} onSort={setSort} />
+            <SortHeader by="rows" label="Rows" sort={sort} onSort={setSort} className="text-right [&>button]:flex-row-reverse" />
           </tr>
         </thead>
         <tbody>
