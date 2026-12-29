@@ -11,6 +11,32 @@ Objects that can't be created locally, such as views that use a linked server, a
 - A local SQL Server with TCP/IP enabled
 - Microsoft's `sqlpackage` (the app shows how to install it if it's missing)
 
+## If Windows blocks the app
+
+`DataExporter.exe` isn't signed, so Windows may stop it the first time you run a new version. Only unblock a copy you downloaded from this repository's [Releases page](https://github.com/jcarley/DataExporter/releases).
+
+**1. Check the download.** In PowerShell, run this and compare the result with the `sha256` shown beside the file on the Releases page. If they differ, delete the file and download it again.
+
+```powershell
+Get-FileHash "$HOME\Downloads\DataExporter.exe"
+```
+
+**2. Unblock it.** Do this if you see "Windows protected your PC". Right-click the file, choose **Properties**, tick **Unblock** on the General tab and select **OK**. Or in PowerShell:
+
+```powershell
+Unblock-File "$HOME\Downloads\DataExporter.exe"
+```
+
+Then start the app. Repeat this for each new version you download.
+
+**3. If it's still blocked, ask IT.** A message such as "This app has been blocked by your system administrator" or "Your administrator has blocked this action" comes from a security policy that unblocking the file doesn't change. Don't turn Defender off or try to work around it. Get the details of the block:
+
+```powershell
+Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; Id = 1121 } -MaxEvents 5 | Format-List TimeCreated, Message
+```
+
+Send IT the entry that names `DataExporter.exe`, the hash from step 1 and a link to the release, and ask them to allow the app. Event 1121 means a Defender attack surface reduction rule blocked it, and the ID in the message says which rule. If the command finds no events, something else blocked the app: send IT a screenshot of the message instead.
+
 ## Permissions on the test server
 
 The account the app uses to read the test server needs read-only access to the source database, and no server-level roles:
@@ -43,7 +69,7 @@ Your laptop must be able to reach the server's TCP port (1433 by default). A nam
 
 Every push to `main` runs the unit tests on GitHub, builds `DataExporter.exe` for 64-bit Windows and publishes it on the repository's Releases page (`.github/workflows/release.yml`). If a test fails, nothing is published.
 
-Each release adds one to the patch number of the last one: `v0.1.0`, `v0.1.1` and so on. To start a new line, such as 0.2, change `version` in `src-tauri/Cargo.toml` to `0.2.0`; the patch number written there is ignored. The exe isn't signed, so Windows may warn about it or block it.
+Each release adds one to the patch number of the last one: `v0.1.0`, `v0.1.1` and so on. To start a new line, such as 0.2, change `version` in `src-tauri/Cargo.toml` to `0.2.0`; the patch number written there is ignored. The exe isn't signed; see [If Windows blocks the app](#if-windows-blocks-the-app).
 
 ## Working on it
 
