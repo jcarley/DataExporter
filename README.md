@@ -39,6 +39,12 @@ ALTER ROLE db_datareader ADD MEMBER [dataexporter_reader];
 
 Your laptop must be able to reach the server's TCP port (1433 by default). A named instance without a port also needs UDP 1434.
 
+## Releases
+
+Every push to `main` runs the unit tests on GitHub, builds `DataExporter.exe` for 64-bit Windows and publishes it on the repository's Releases page (`.github/workflows/release.yml`). If a test fails, nothing is published.
+
+Each release adds one to the patch number of the last one: `v0.1.0`, `v0.1.1` and so on. To start a new line, such as 0.2, change `version` in `src-tauri/Cargo.toml` to `0.2.0`; the patch number written there is ignored. The exe isn't signed, so Windows may warn about it or block it.
+
 ## Working on it
 
 ```sh

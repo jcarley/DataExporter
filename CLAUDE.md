@@ -32,6 +32,8 @@ cargo test <test_name>      # single test
 DX_SOURCE=localhost,14331 DX_DEST=localhost,14332 DX_PASSWORD=<pw> cargo test --test integration -- --ignored --test-threads=1
 ```
 
+Releases: every push to `main` runs `.github/workflows/release.yml` (unit tests, Windows build, GitHub release). The app version lives only in `src-tauri/Cargo.toml`; CI takes major.minor from it and works out the patch from the release tags.
+
 Frontend tests: `npm test` (`vitest run`) and `npm run test:watch`. No linter is configured.
 
 ## Architecture

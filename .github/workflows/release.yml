@@ -1,0 +1,65 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+
+# One release at a time, so two pushes can't pick the same version.
+# If several pushes arrive during a build, only the newest waiting one is released.
+concurrency: release
+
+permissions:
+  contents: write # create the release and its tag
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the version step reads the tags
+          persist-credentials: false
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: src-tauri
+
+      # Cargo.toml sets major.minor; the patch is one more than the last release's.
+      - name: Set the version
+        id: version
+        run: |
+          line=$(sed -nE 's/^version = "([0-9]+\.[0-9]+)\..*/\1/p' src-tauri/Cargo.toml)
+          last=$(git tag -l "v$line.*" | sed -nE 's/^v[0-9]+\.[0-9]+\.([0-9]+)$/\1/p' | sort -n | tail -1)
+          version="$line.$(( ${last:--1} + 1 ))"
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::Bad version '$version'"; exit 1; }
+          sed -i -E "s/^version = .*/version = \"$version\"/" src-tauri/Cargo.toml
+          echo "tag=v$version" | tee -a "$GITHUB_OUTPUT"
+
+      - run: npm ci
+
+      - name: Frontend tests
+        run: npm test
+
+      - name: Rust tests
+        working-directory: src-tauri
+        run: cargo test
+
+      - name: Build DataExporter.exe
+        run: npm run tauri build -- --no-bundle
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          gh release create "$TAG" src-tauri/target/release/DataExporter.exe \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Data Exporter $TAG" --generate-notes
