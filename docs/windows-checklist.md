@@ -16,7 +16,11 @@ Tick each item. Part 1 runs on the Mac with Docker; part 2 on the Windows laptop
 ## 2. Windows laptop
 
 - [ ] SQL Server Configuration Manager: under SQL Server Network Configuration, enable TCP/IP for the local instance and restart the service (Developer and Express editions ship with it off; the app only connects over TCP). For a named instance, also start the SQL Server Browser service, or connect with `host,port` instead.
-- [ ] Get the app: download `DataExporter.exe` from the newest GitHub release, or copy `dist-windows/DataExporter.exe` (built on the Mac with `make windows`) to the laptop and run it. If it doesn't open, install the Microsoft Edge WebView2 runtime. Without the Mac build: `npm install`, then `npm run tauri build -- --no-bundle`, and run `src-tauri\target\release\DataExporter.exe`.
+- [ ] Get the app: download `DataExporter.msi` from the newest GitHub release and install it. The app opens from the Start menu.
+- [ ] On a laptop or VM without WebView2 (check with the command in the README), install the MSI: WebView2 is installed too and the app opens.
+- [ ] Install a newer MSI over an older version: one Data Exporter entry in Installed apps, with the new version, and the saved setups are still there.
+- [ ] Uninstall it: the app is gone and `%USERPROFILE%\.dataexporter` is still there.
+- [ ] To test a build that isn't released, copy `dist-windows/DataExporter.exe` (built on the Mac with `make windows`) to the laptop and run it. It needs WebView2 already installed. Without the Mac build: `npm install`, then `npm run tauri build -- --no-bundle`, and run `src-tauri\target\release\DataExporter.exe`.
 - [ ] sqlpackage not installed: the blocking dialog appears. Install via `dotnet tool install -g microsoft.sqlpackage`, select Check again: the dialog clears.
 - [ ] Uninstall that, repeat with the MSI install from Microsoft's sqlpackage download page (found under `C:\Program Files\Microsoft SQL Server\<170|160|150>\DAC\bin\`).
 - [ ] Windows auth to the local default instance: Test connection succeeds.

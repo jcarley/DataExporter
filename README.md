@@ -11,9 +11,28 @@ Objects that can't be created locally, such as views that use a linked server, a
 - A local SQL Server with TCP/IP enabled
 - Microsoft's `sqlpackage` (the app shows how to install it if it's missing)
 
+## Install
+
+Download `DataExporter.msi` from the newest release on the [Releases page](https://github.com/jcarley/DataExporter/releases) and run it. It needs an administrator's approval. Run a newer MSI to upgrade; your saved setups are kept.
+
+The app needs Microsoft's WebView2 Runtime, which most Windows 10 and 11 machines already have. If yours doesn't, the MSI downloads and installs it, so you need internet access during the install.
+
+`DataExporter.exe`, on the same page, runs without installing, but only on a machine that already has WebView2.
+
+## If the app doesn't open
+
+Check whether WebView2 is installed. In PowerShell:
+
+```powershell
+$id = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+Get-ItemProperty "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$id", "HKCU:\Software\Microsoft\EdgeUpdate\Clients\$id" -ErrorAction SilentlyContinue | Select-Object pv
+```
+
+A version number, such as `131.0.2903.86`, means it's installed. Nothing, a blank or `0.0.0.0` means it's missing: run `DataExporter.msi`, or install the Evergreen Runtime from [Microsoft's WebView2 page](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section).
+
 ## If Windows blocks the app
 
-`DataExporter.exe` isn't signed, so Windows may stop it the first time you run a new version. Only unblock a copy you downloaded from this repository's [Releases page](https://github.com/jcarley/DataExporter/releases).
+`DataExporter.msi` and `DataExporter.exe` aren't signed, so Windows may stop them the first time you run a new version. The steps below use the exe; for the MSI, use its file name instead. Only unblock a copy you downloaded from this repository's [Releases page](https://github.com/jcarley/DataExporter/releases).
 
 **1. Check the download.** In PowerShell, run this and compare the result with the `sha256` shown beside the file on the Releases page. If they differ, delete the file and download it again.
 
@@ -27,7 +46,7 @@ Get-FileHash "$HOME\Downloads\DataExporter.exe"
 Unblock-File "$HOME\Downloads\DataExporter.exe"
 ```
 
-Then start the app. Repeat this for each new version you download.
+Then run the file. Repeat this for each new version you download.
 
 **3. If it's still blocked, ask IT.** A message such as "This app has been blocked by your system administrator" or "Your administrator has blocked this action" comes from a security policy that unblocking the file doesn't change. Don't turn Defender off or try to work around it. Get the details of the block:
 
@@ -67,9 +86,9 @@ Your laptop must be able to reach the server's TCP port (1433 by default). A nam
 
 ## Releases
 
-Every push to `main` runs the unit tests on GitHub, builds `DataExporter.exe` for 64-bit Windows and publishes it on the repository's Releases page (`.github/workflows/release.yml`). If a test fails, nothing is published.
+Every push to `main` runs the unit tests on GitHub, builds `DataExporter.msi` and `DataExporter.exe` for 64-bit Windows, checks that the MSI installs, and publishes both on the repository's Releases page (`.github/workflows/release.yml`). If a test or the install check fails, nothing is published.
 
-Each release adds one to the patch number of the last one: `v0.1.0`, `v0.1.1` and so on. To start a new line, such as 0.2, change `version` in `src-tauri/Cargo.toml` to `0.2.0`; the patch number written there is ignored. The exe isn't signed; see [If Windows blocks the app](#if-windows-blocks-the-app).
+Each release adds one to the patch number of the last one: `v0.1.0`, `v0.1.1` and so on. To start a new line, such as 0.2, change `version` in `src-tauri/Cargo.toml` to `0.2.0`; the patch number written there is ignored. Neither file is signed; see [If Windows blocks the app](#if-windows-blocks-the-app).
 
 ## Working on it
 
