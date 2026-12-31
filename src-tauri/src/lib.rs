@@ -1,3 +1,4 @@
+mod applog;
 pub mod commands;
 pub mod db;
 pub mod error;
@@ -11,7 +12,19 @@ pub mod sqlpackage;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    applog::init();
+    applog::report_panics();
+    match tauri::webview_version() {
+        Ok(v) => log::info!("webview version {v}"),
+        Err(e) => log::error!("webview not found: {e}"),
+    }
+    log::info!("starting Tauri");
     tauri::Builder::default()
+        .on_page_load(|_, page| {
+            if page.event() == tauri::webview::PageLoadEvent::Finished {
+                applog::page_loaded();
+            }
+        })
         .plugin(tauri_plugin_opener::init())
         .manage(commands::Session::default())
         .invoke_handler(tauri::generate_handler![

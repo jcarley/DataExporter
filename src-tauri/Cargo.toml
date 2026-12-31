@@ -30,8 +30,11 @@ tiberius = { version = "0.13", default-features = false, features = ["tds73", "w
 tokio-util = { version = "0.7", features = ["compat"] }
 futures-util = "0.3"
 tempfile = "3"
+log = "0.4"
 time = { version = "0.3", features = ["formatting", "local-offset", "macros"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

@@ -122,10 +122,10 @@ describe("LogsPage", () => {
     render(<LogsPage />);
     await userEvent.click(screen.getByRole("button", { name: "Open logs folder" }));
     expect(openLogsFolder).toHaveBeenCalled();
-    expect(screen.queryByText("Couldn't open the logs folder.")).toBeNull();
-    vi.mocked(openLogsFolder).mockRejectedValueOnce(new Error("no"));
+    expect(screen.queryByText(/Couldn't open the logs folder/)).toBeNull();
+    vi.mocked(openLogsFolder).mockRejectedValueOnce({ kind: "internal", message: "Can't create the folder X." });
     await userEvent.click(screen.getByRole("button", { name: "Open logs folder" }));
-    expect(await screen.findByText("Couldn't open the logs folder.")).toBeVisible();
+    expect(await screen.findByText("Couldn't open the logs folder. Can't create the folder X.")).toBeVisible();
   });
 
   it("copies the log, and says so when it can't", async () => {

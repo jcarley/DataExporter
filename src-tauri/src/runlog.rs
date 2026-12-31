@@ -1,6 +1,6 @@
 //! A plain-text log of one refresh run, written so a failure can be diagnosed from the file alone.
 
-use crate::error::AppError;
+use crate::error::{AppError, file_error, file_message};
 use crate::sqlpackage::scrub;
 use serde::Serialize;
 use std::fs::{File, OpenOptions};
@@ -26,19 +26,7 @@ impl RunLog {
         // On Unix this fails once threads exist; UTC is then good enough for a dev laptop.
         let local = UtcOffset::current_local_offset().ok();
         let (offset, fell_back) = (local.unwrap_or(UtcOffset::UTC), local.is_none());
-        let file = std::fs::create_dir_all(dir).ok().and_then(|_| {
-            prune(dir);
-            let stamp = now(offset).format(format_description!("[year]-[month]-[day]-[hour][minute][second]")).ok()?;
-            (1..100).find_map(|n| {
-                let name = if n == 1 { format!("refresh-{stamp}.log") } else { format!("refresh-{stamp}-{n}.log") };
-                let path = dir.join(name);
-                match OpenOptions::new().write(true).create_new(true).open(&path) {
-                    Ok(f) => Some(Some((path, f))),
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
-                    Err(_) => Some(None),
-                }
-            })?
-        });
+        let file = open(dir, offset).inspect_err(|e| log::warn!("this refresh has no log: {}", file_message("write a log in", dir, e))).ok();
         RunLog { file, secrets, offset, fell_back }
     }
 
@@ -63,6 +51,7 @@ impl RunLog {
         let stamp = now(self.offset).format(format_description!("[hour]:[minute]:[second].[subsecond digits:3]")).unwrap_or_default();
         // An unbuffered File: each line reaches the OS at once, so a crash keeps what was written.
         if f.write_all(format!("{stamp} {text}\n").as_bytes()).is_err() {
+            log::warn!("the refresh log stopped: it can't be written any more");
             self.file = None;
         }
     }
@@ -70,6 +59,22 @@ impl RunLog {
     pub fn block(&mut self, title: &str, body: &str) {
         let body = if body.trim().is_empty() { "(empty)" } else { body };
         self.line(&format!("{title}:\n{body}"));
+    }
+}
+
+/// A new file named after the current time, once old logs are pruned.
+fn open(dir: &Path, offset: UtcOffset) -> std::io::Result<(PathBuf, File)> {
+    std::fs::create_dir_all(dir)?;
+    prune(dir);
+    let stamp = now(offset).format(format_description!("[year]-[month]-[day]-[hour][minute][second]")).map_err(std::io::Error::other)?;
+    let mut n = 1;
+    loop {
+        let name = if n == 1 { format!("refresh-{stamp}.log") } else { format!("refresh-{stamp}-{n}.log") };
+        let path = dir.join(name);
+        match OpenOptions::new().write(true).create_new(true).open(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 99 => n += 1,
+            opened => return opened.map(|f| (path, f)),
+        }
     }
 }
 
@@ -125,7 +130,9 @@ pub fn list(dir: &Path) -> std::io::Result<Vec<LogEntry>> {
         .filter_map(|e| {
             let e = e.ok()?;
             let name = e.file_name().into_string().ok().filter(|n| is_log_name(n))?;
-            let text = std::fs::read(e.path()).ok()?;
+            let text = std::fs::read(e.path())
+                .inspect_err(|err| log::warn!("left out of the log list: {}", file_message("read", &e.path(), err)))
+                .ok()?;
             Some(LogEntry { outcome: outcome(&String::from_utf8_lossy(&text)), name })
         })
         .collect();
@@ -147,9 +154,10 @@ pub fn delete(dir: &Path, name: &str) -> Result<(), AppError> {
 }
 
 pub fn read(dir: &Path, name: &str) -> Result<String, AppError> {
-    std::fs::read(log_path(dir, name)?)
+    let path = log_path(dir, name)?;
+    std::fs::read(&path)
         .map(|b| String::from_utf8_lossy(&b).into_owned())
-        .map_err(|e| AppError::Internal { message: format!("read log: {e}") })
+        .map_err(|e| file_error("read", &path, e))
 }
 
 /// Leaves room for one more: deletes all but the newest `KEEP - 1` refresh logs.

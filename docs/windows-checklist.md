@@ -21,12 +21,14 @@ Tick each item. Part 1 runs on the Mac with Docker; part 2 on the Windows laptop
 - [ ] Install a newer MSI over an older version: one Data Exporter entry in Installed apps, with the new version, and the saved setups are still there.
 - [ ] Uninstall it: the app is gone and `%USERPROFILE%\.dataexporter` is still there.
 - [ ] To test a build that isn't released, copy `dist-windows/DataExporter.exe` (built on the Mac with `make windows`) to the laptop and run it. It needs WebView2 already installed. Without the Mac build: `npm install`, then `npm run tauri build -- --no-bundle`, and run `src-tauri\target\release\DataExporter.exe`.
+- [ ] After the first launch, `%USERPROFILE%\.dataexporter\logs\app.log` exists and shows the version, the webview version, "page loaded" and `connections_exist: ok`. After testing a connection it has no password in it.
+- [ ] Startup failure: close the app, rename `%LOCALAPPDATA%\com.compeer.dataexporter` and put an empty file with that name in its place. Opening the app shows "Data Exporter couldn't start" with the path of the log, and the log has the reason. Undo the rename.
 - [ ] sqlpackage not installed: the blocking dialog appears. Install via `dotnet tool install -g microsoft.sqlpackage`, select Check again: the dialog clears.
 - [ ] Uninstall that, repeat with the MSI install from Microsoft's sqlpackage download page (found under `C:\Program Files\Microsoft SQL Server\<170|160|150>\DAC\bin\`).
 - [ ] Windows auth to the local default instance: Test connection succeeds.
 - [ ] Windows auth to a named instance (`.\NAME` or `machine\NAME`): Test connection succeeds.
 - [ ] SQL login to the test server: Test connection succeeds.
-- [ ] One connection with "Trust server certificate" unticked: it connects, or fails with an error message. If the app closes instead, the TLS library found no trusted root certificates on this machine (the release build aborts on that panic); report it.
+- [ ] One connection with "Trust server certificate" unticked: it connects, or fails with an error message. If a "Data Exporter stopped working" message appears and the app closes, the TLS library found no trusted root certificates on this machine (the release build aborts on that panic); report it with `app.log`.
 - [ ] Refresh from the real test database into local, with the destination using Windows authentication. Objects that can't be created (linked-server views/procs) are listed as skipped. Spot-check row counts of a few tables against test.
 - [ ] During Copy data, up to four tables show at once, each with a bar that fills, and the finished count ends at the total. Note how long `Data finished in` in the log says it took.
 - [ ] In the table list, tables with an `xml` or `image` column say "Row by row" and ones that could hold a value over 64 KB say "May copy row by row". Compare them with the summary after a refresh.

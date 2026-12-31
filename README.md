@@ -30,6 +30,8 @@ Get-ItemProperty "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$id", 
 
 A version number, such as `131.0.2903.86`, means it's installed. Nothing, a blank or `0.0.0.0` means it's missing: run `DataExporter.msi`, or install the Evergreen Runtime from [Microsoft's WebView2 page](https://developer.microsoft.com/en-us/microsoft-edge/webview2/#download-section).
 
+If WebView2 is installed, look at `app.log` in `%USERPROFILE%\.dataexporter\logs`. It records each step of starting up and every action after that, without passwords; the last lines show where it stopped. If that folder can't be written, the log is in `%TEMP%\DataExporter`. No `app.log` at all means Windows never started the app: see the next section.
+
 ## If Windows blocks the app
 
 `DataExporter.msi` and `DataExporter.exe` aren't signed, so Windows may stop them the first time you run a new version. The steps below use the exe; for the MSI, use its file name instead. Only unblock a copy you downloaded from this repository's [Releases page](https://github.com/jcarley/DataExporter/releases).
@@ -48,13 +50,26 @@ Unblock-File "$HOME\Downloads\DataExporter.exe"
 
 Then run the file. Repeat this for each new version you download.
 
-**3. If it's still blocked, ask IT.** A message such as "This app has been blocked by your system administrator" or "Your administrator has blocked this action" comes from a security policy that unblocking the file doesn't change. Don't turn Defender off or try to work around it. Get the details of the block:
+**3. If it's still blocked, ask IT.** A message such as "This app has been blocked by your system administrator", "Your administrator has blocked this action" or "Windows cannot access the specified device, path, or file. You may not have the appropriate permissions to access the item" usually comes from a security policy that unblocking the file doesn't change. The app never started, so it has no log of this. Don't turn Defender off or try to work around it. Try to open the app, then get the details of the block straight away:
 
 ```powershell
 Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Windows Defender/Operational'; Id = 1121 } -MaxEvents 5 | Format-List TimeCreated, Message
 ```
 
-Send IT the entry that names `DataExporter.exe`, the hash from step 1 and a link to the release, and ask them to allow the app. Event 1121 means a Defender attack surface reduction rule blocked it, and the ID in the message says which rule. If the command finds no events, something else blocked the app: send IT a screenshot of the message instead.
+Send IT the entry that names `DataExporter.exe`, the hash from step 1 and a link to the release, and ask them to allow the app. Event 1121 means a Defender attack surface reduction rule blocked it, and the ID in the message says which rule. If it finds no events, look for the other two kinds of policy, AppLocker (event 8004) and App Control (event 3077):
+
+```powershell
+Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-AppLocker/EXE and DLL'; Id = 8004 } -MaxEvents 5 | Format-List TimeCreated, Message
+Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; Id = 3077 } -MaxEvents 5 | Format-List TimeCreated, Message
+```
+
+Still nothing? Check that the file is there (antivirus may have removed it) and that your account may run it, which shows as `(RX)`, `(M)` or `(F)` beside your name or a group you're in:
+
+```powershell
+icacls "$HOME\Downloads\DataExporter.exe"
+```
+
+Send IT what you found and a screenshot of the message.
 
 ## Permissions on the test server
 
@@ -104,4 +119,4 @@ make windows  # build dist-windows/DataExporter.exe from a Mac
 - [docker/README.md](docker/README.md): the two test servers and the integration tests
 - [docs/windows-checklist.md](docs/windows-checklist.md): checks to do by hand on Windows
 
-Saved setups (encrypted), table selections and the last 20 run logs are in `~/.dataexporter`.
+Saved setups (encrypted), table selections the last 20 run logs and the app log (`logs/app.log`) are in `~/.dataexporter`.

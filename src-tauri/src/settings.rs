@@ -1,4 +1,4 @@
-use crate::error::AppError;
+use crate::error::{AppError, file_error};
 use crate::model::{Connection, Setup};
 use age::secrecy::SecretString;
 use serde::Deserialize;
@@ -14,15 +14,22 @@ fn internal(what: &str, e: impl std::fmt::Display) -> AppError {
 
 /// Writes to a temp file beside the target, then renames over it.
 fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), AppError> {
-    std::fs::create_dir_all(dir).map_err(|e| internal("create settings folder", e))?;
+    std::fs::create_dir_all(dir).map_err(|e| file_error("create the folder", dir, e))?;
     let tmp = dir.join(format!("{name}.tmp"));
     let write = |mut f: std::fs::File| std::io::Write::write_all(&mut f, bytes).and_then(|_| f.sync_all());
-    std::fs::File::create(&tmp).and_then(write).map_err(|e| internal("write settings", e))?;
-    std::fs::rename(&tmp, dir.join(name)).map_err(|e| internal("replace settings", e))
+    std::fs::File::create(&tmp).and_then(write).map_err(|e| file_error("write", &tmp, e))?;
+    let target = dir.join(name);
+    std::fs::rename(&tmp, &target).map_err(|e| file_error("replace", &target, e))
 }
 
-pub fn connections_exists(dir: &Path) -> bool {
-    dir.join(CONNECTIONS).is_file()
+/// An error rather than `false` when it can't tell: "no saved setups" lets the user save over the file.
+pub fn connections_exists(dir: &Path) -> Result<bool, AppError> {
+    let path = dir.join(CONNECTIONS);
+    match std::fs::metadata(&path) {
+        Ok(m) => Ok(m.is_file()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(file_error("check", &path, e)),
+    }
 }
 
 pub fn save_setups(dir: &Path, setups: &[Setup], password: &str) -> Result<(), AppError> {
@@ -44,7 +51,8 @@ enum Saved {
 }
 
 pub fn load_setups(dir: &Path, password: &str) -> Result<Vec<Setup>, AppError> {
-    let enc = std::fs::read(dir.join(CONNECTIONS)).map_err(|e| internal("read connections", e))?;
+    let path = dir.join(CONNECTIONS);
+    let enc = std::fs::read(&path).map_err(|e| file_error("read", &path, e))?;
     let id = age::scrypt::Identity::new(SecretString::from(password.to_string()));
     // Any decrypt failure (bad password, tampering, corrupt file) is reported as a wrong password.
     let json = age::decrypt(&id, &enc).map_err(|_| AppError::WrongPassword)?;
@@ -59,8 +67,9 @@ pub fn load_setups(dir: &Path, password: &str) -> Result<Vec<Setup>, AppError> {
 }
 
 pub fn delete_connections(dir: &Path) -> Result<(), AppError> {
-    match std::fs::remove_file(dir.join(CONNECTIONS)) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(internal("delete connections", e)),
+    let path = dir.join(CONNECTIONS);
+    match std::fs::remove_file(&path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(file_error("delete", &path, e)),
         _ => Ok(()),
     }
 }
@@ -72,11 +81,15 @@ fn selection_key(c: &Connection) -> String {
 }
 
 fn read_selections(dir: &Path) -> Result<Selections, AppError> {
-    match std::fs::read(dir.join(SELECTIONS)) {
+    let path = dir.join(SELECTIONS);
+    match std::fs::read(&path) {
         // A corrupt file only loses saved unticks; it must not block loading or saving.
-        Ok(b) => Ok(serde_json::from_slice(&b).unwrap_or_default()),
+        Ok(b) => Ok(serde_json::from_slice(&b).unwrap_or_else(|e| {
+            log::warn!("ignoring the saved table selections in {}: {e}", path.display());
+            Selections::new()
+        })),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Selections::new()),
-        Err(e) => Err(internal("read selections", e)),
+        Err(e) => Err(file_error("read", &path, e)),
     }
 }
 
@@ -124,7 +137,7 @@ mod tests {
     fn setups_round_trip_in_order() {
         let d = tempfile::tempdir().unwrap();
         save_setups(d.path(), &both(), "pw").unwrap();
-        assert!(connections_exists(d.path()));
+        assert!(connections_exists(d.path()).unwrap());
         assert_eq!(load_setups(d.path(), "pw").unwrap(), both());
     }
 
@@ -138,6 +151,24 @@ mod tests {
         r.set_work_factor(10);
         std::fs::write(d.path().join(CONNECTIONS), age::encrypt(&r, &json).unwrap()).unwrap();
         assert_eq!(load_setups(d.path(), "pw").unwrap(), [want]);
+    }
+
+    /// Unix only: Windows reports a file in the folder's place as "not found".
+    #[cfg(unix)]
+    #[test]
+    fn an_uncheckable_file_is_an_error_not_missing() {
+        let d = tempfile::tempdir().unwrap();
+        let not_a_folder = d.path().join("a-file");
+        std::fs::write(&not_a_folder, "").unwrap();
+        assert!(matches!(connections_exists(&not_a_folder), Err(AppError::Internal { .. })));
+        assert_eq!(connections_exists(&d.path().join("missing")), Ok(false));
+    }
+
+    #[test]
+    fn unlocking_without_a_file_names_it() {
+        let d = tempfile::tempdir().unwrap();
+        let e = load_setups(d.path(), "pw").unwrap_err().to_string();
+        assert!(e.contains(&d.path().join(CONNECTIONS).display().to_string()), "{e}");
     }
 
     #[test]
@@ -164,7 +195,7 @@ mod tests {
         save_unticked(d.path(), &c.source, &["dbo.A".into()]).unwrap();
         delete_connections(d.path()).unwrap();
         delete_connections(d.path()).unwrap();
-        assert!(!connections_exists(d.path()));
+        assert!(!connections_exists(d.path()).unwrap());
         assert_eq!(load_unticked(d.path(), &c.source).unwrap(), vec!["dbo.A".to_string()]);
     }
 

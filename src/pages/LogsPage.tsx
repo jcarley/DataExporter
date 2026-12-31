@@ -37,7 +37,7 @@ export default function LogsPage() {
   const [selected, setSelected] = useState<string | null>(null);
   const [text, setText] = useState<string | null>(null);
   const [readError, setReadError] = useState<string | null>(null);
-  const [folderFailed, setFolderFailed] = useState(false);
+  const [folderError, setFolderError] = useState<string | null>(null);
   const [copy, setCopy] = useState<"idle" | "copied" | "failed">("idle");
   const [ticked, setTicked] = useState<ReadonlySet<string>>(new Set());
   const [confirming, setConfirming] = useState(false);
@@ -92,11 +92,11 @@ export default function LogsPage() {
   };
 
   const openFolder = async () => {
-    setFolderFailed(false);
+    setFolderError(null);
     try {
       await openLogsFolder();
-    } catch {
-      setFolderFailed(true);
+    } catch (e) {
+      setFolderError(errorText(e));
     }
   };
 
@@ -121,7 +121,7 @@ export default function LogsPage() {
           </Button>
         }
       />
-      {folderFailed && <p role="alert" className="mt-3 text-sm text-danger">Couldn't open the logs folder.</p>}
+      {folderError && <p role="alert" className="mt-3 text-sm text-danger">Couldn't open the logs folder. {folderError}</p>}
       {listError && (
         <p role="alert" className="mt-4 flex items-center gap-1.5 text-danger">
           <CircleAlert aria-hidden="true" className="size-4 shrink-0" />

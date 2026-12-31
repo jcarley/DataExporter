@@ -1,7 +1,7 @@
 //! The refresh run: extract schema, rebuild the local database batch by batch, bulk-copy data.
 
 use crate::db::{self, Client};
-use crate::error::AppError;
+use crate::error::{AppError, file_message};
 use crate::guard::check_destination;
 use crate::model::{Connection, quote_ident};
 use crate::script::{self, Batch};
@@ -167,7 +167,10 @@ async fn run_inner(
 ) -> Result<RunSummary, AppError> {
     check_destination(source, dest, machine_name)?;
     // Removed on drop, so every early return below cleans up too.
-    let tmp = tempfile::tempdir().map_err(|e| fail("extract", None, e))?;
+    let temp = std::env::temp_dir();
+    let tmp = std::fs::create_dir_all(&temp)
+        .and_then(|_| tempfile::tempdir())
+        .map_err(|e| fail("extract", None, file_message("create a temporary folder in", &temp, &e)))?;
     let dacpac = tmp.path().join("schema.dacpac");
     let deploy = tmp.path().join("deploy.sql");
 
@@ -197,7 +200,7 @@ async fn run_inner(
     emit(RefreshEvent::Step { step: Step::Schema });
     let out = sqlpackage::script(exe, &dacpac, dest, &deploy).await?;
     say(&format!("sqlpackage script output:\n{out}"));
-    let text = tokio::fs::read_to_string(&deploy).await.map_err(|e| fail("schema", None, e))?;
+    let text = tokio::fs::read_to_string(&deploy).await.map_err(|e| fail("schema", None, file_message("read the schema script", &deploy, &e)))?;
     let mut dst = db::connect(dest, &dest.database).await.map_err(|e| fail("schema", None, e))?;
     let batches = script::split(&text);
     say(&format!("schema script: {} batches", batches.len()));
@@ -233,7 +236,8 @@ async fn run_inner(
     restart_sequences(&mut src, &mut dst).await.map_err(|e| fail("sequences", None, e))?;
 
     emit(RefreshEvent::Step { step: Step::Cleanup });
-    tmp.close().map_err(|e| fail("cleanup", None, e))?;
+    let path = tmp.path().to_path_buf();
+    tmp.close().map_err(|e| fail("cleanup", None, file_message("delete the temporary folder", &path, &e)))?;
     Ok(summary)
 }
 
